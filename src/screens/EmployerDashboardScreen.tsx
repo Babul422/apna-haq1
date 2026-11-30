@@ -16,6 +16,8 @@ export function EmployerDashboardScreen() {
     confirmPendingDaysForRamesh,
     openPaymentModal,
     setAgreementModalOpen,
+    isAuthenticated,
+    resetDemoData,
   } = useApnaHaq();
 
   const latestDay = recordedDaysCount;
@@ -42,16 +44,31 @@ export function EmployerDashboardScreen() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate('welcome')}
-          className="inline-flex items-center gap-1 px-3 min-h-[36px] rounded-full bg-light-surface-container-low border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container transition-colors cursor-pointer"
-        >
-          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-            swap_horiz
-          </span>
-          <span className="font-label text-[12px] font-bold">{copy.switchRole}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {!isAuthenticated && (
+            <button
+              type="button"
+              onClick={resetDemoData}
+              aria-label={copy.resetDemo}
+              title={copy.resetDemo}
+              className="inline-flex items-center justify-center w-[36px] h-[36px] rounded-full bg-light-surface-container-low border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                restart_alt
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate('welcome')}
+            className="inline-flex items-center gap-1 px-3 min-h-[36px] rounded-full bg-light-surface-container-low border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container transition-colors cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              swap_horiz
+            </span>
+            <span className="font-label text-[12px] font-bold">{copy.switchRole}</span>
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 px-4 py-4 flex flex-col gap-6">

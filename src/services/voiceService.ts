@@ -23,6 +23,30 @@ export interface SarvamTtsResult {
 
 export const SARVAM_TTS_SUPPORTED_LANGUAGES = new Set<LanguageCode>(['en', 'hi', 'kn', 'bn']);
 
+const PREFERRED_AUDIO_MIME_TYPES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+];
+
+export function selectSupportedAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  for (const mime of PREFERRED_AUDIO_MIME_TYPES) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) {
+        return mime;
+      }
+    } catch {
+      // Ignore unsupported check errors
+    }
+  }
+  return '';
+}
+
 function getFunctionEndpoint(): string | null {
   const url = import.meta.env?.VITE_SUPABASE_URL?.trim();
   if (!url) return null;
@@ -109,6 +133,11 @@ export async function transcribeWithSarvam(
           : COPY_BY_LANG[language].speechLang,
       provider: 'sarvam',
     };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Speech upload timed out. Please try again or use Demo Mode.');
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }

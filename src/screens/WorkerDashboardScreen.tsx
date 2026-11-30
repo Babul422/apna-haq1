@@ -19,6 +19,8 @@ export function WorkerDashboardScreen() {
     transactions,
     logWorkedToday,
     loggedTodayDone,
+    isAuthenticated,
+    resetDemoData,
   } = useApnaHaq();
 
   const progressPct = Math.min(
@@ -52,6 +54,20 @@ export function WorkerDashboardScreen() {
         </div>
 
         <div className="flex items-center gap-2">
+          {!isAuthenticated && (
+            <button
+              type="button"
+              onClick={resetDemoData}
+              aria-label={copy.resetDemo}
+              title={copy.resetDemo}
+              className="inline-flex items-center justify-center w-[40px] h-[40px] rounded-full bg-light-surface-container-low border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container transition-colors duration-150 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                restart_alt
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={cycleLanguage}

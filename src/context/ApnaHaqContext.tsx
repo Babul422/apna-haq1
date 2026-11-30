@@ -330,6 +330,10 @@ export function ApnaHaqProvider({ children }: { children: React.ReactNode }) {
     }
 
     const todayIso = getTodayIsoDate();
+    if (state.loggedTodayDate === todayIso) {
+      showToast('Today’s work is already logged.');
+      return;
+    }
     const now = new Date();
     const fullDate = formatFullDate(now);
     const shortDate = formatShortDate(now);
@@ -362,7 +366,7 @@ export function ApnaHaqProvider({ children }: { children: React.ReactNode }) {
         transactions: [newTx, ...prev.transactions],
       };
     });
-    showToast('Today’s work recorded. Sent to Suresh Contractors.');
+    showToast(`Today’s work recorded. Sent to ${state.agreement.employerName}.`);
   };
 
   const confirmPendingDaysForRamesh = () => {

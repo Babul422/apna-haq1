@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApnaHaq } from '../context/ApnaHaqContext';
-import { COPY_BY_LANG } from '../data/localization';
+import { COPY_BY_LANG, speakPhrase } from '../data/localization';
 import {
   parseIntentWithGemini,
   SARVAM_TTS_SUPPORTED_LANGUAGES,
+  selectSupportedAudioMimeType,
   speakWithSarvamOrFallback,
   transcribeWithSarvam,
 } from '../services/voiceService';
@@ -72,6 +73,9 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 }
 
 const MAX_RECORDING_MS = 28000;
+const MIC_PERMISSION_TIMEOUT_MS = 8000;
+const STOP_FALLBACK_TIMEOUT_MS = 1500;
+const BROWSER_SPEECH_MAX_MS = 12000;
 
 const FAILURE_SCENARIOS: Record<
   FailureKey,
@@ -81,35 +85,37 @@ const FAILURE_SCENARIOS: Record<
     label: 'Noise',
     icon: 'graphic_eq',
     title: 'Could not hear clearly',
-    body: 'No clear speech was detected or background noise interfered. Try speaking closer to the mic or type your command below.',
+    body: 'No clear speech was detected or background noise interfered. Try speaking closer to the mic, pick a sample command, or type below.',
   },
   mic: {
     label: 'Mic Denied',
     icon: 'mic_off',
     title: 'Microphone permission needed',
-    body: 'Apna Haq needs microphone access to listen. Allow permission in your browser settings or type your command manually.',
+    body: 'Apna Haq needs microphone access to listen. Allow permission in your browser settings, or use sample commands / text input in Demo Mode.',
   },
   offline: {
-    label: 'No Internet',
+    label: 'AI Unavailable',
     icon: 'wifi_off',
-    title: 'Speech service unavailable',
-    body: 'Sarvam / Gemini voice services need an internet connection. You can still type commands or use quick presets.',
+    title: 'Cloud speech service unavailable',
+    body: 'Sarvam / Gemini cloud speech is unavailable or requires sign-in. You can continue immediately using Demo Mode sample commands or text input.',
   },
   date: {
     label: 'Unclear Command',
     icon: 'event_busy',
     title: 'Could not match command',
-    body: 'Try phrases like "I worked today", "आज मैंने 8 घंटे काम किया", "Show my wages", or "Record a payment of 1000 rupees".',
+    body: 'Try clear phrases like "I worked today.", "आज मैंने 8 घंटे काम किया।", "Show my wages.", or "Record a payment of 1000 rupees."',
   },
 };
 
 const SAMPLE_COMMANDS = [
-  '10 days at ₹850/day',
-  'I worked today',
-  'आज मैंने 8 घंटे काम किया',
-  'Show my wages',
-  'Record a payment of 1000 rupees',
-  'Took 500 advance',
+  'आज मैंने 8 घंटे काम किया।',
+  'मुझे मेरी मजदूरी दिखाओ।',
+  'आज मैंने काम किया।',
+  '500 रुपये एडवांस चाहिए।',
+  'I worked today.',
+  'Show my wages.',
+  'Record a payment of 1000 rupees.',
+  'Take 500 advance.',
 ];
 
 export function VoiceExperienceScreen() {
@@ -139,16 +145,23 @@ export function VoiceExperienceScreen() {
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined';
 
+  // Real AI Mode is active only when Supabase is configured AND the user is authenticated
+  const isRealAiMode = isSupabaseConfigured && isAuthenticated;
+
   const [voiceState, setVoiceState] = useState<VoiceState>('listening');
   const [stage, setStage] = useState<PipelineStage>('idle');
   const [activeFailure, setActiveFailure] = useState<FailureKey>('noise');
   const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [detectedLanguage, setDetectedLanguage] = useState<string>(COPY_BY_LANG[language].speechLang);
-  const [pipelineSource, setPipelineSource] = useState<string>('Ready');
+  const [pipelineSource, setPipelineSource] = useState<string>(
+    isRealAiMode ? 'Sarvam + Gemini' : 'Demo Mode'
+  );
   const [diagnosticReason, setDiagnosticReason] = useState<string | null>(
     !isSupabaseConfigured
-      ? 'Supabase env vars missing in this build — using Browser Speech / Rules'
-      : null
+      ? 'Demo Mode: local intent parser active (Supabase not configured).'
+      : !isAuthenticated
+        ? 'Demo Mode: local intent parser active. Sign in for live Sarvam AI + Gemini.'
+        : null
   );
   const [manualInput, setManualInput] = useState<string>('');
   const [clarifiedAmount, setClarifiedAmount] = useState<string>(String(agreement.dailyWage || 850));
@@ -164,10 +177,15 @@ export function VoiceExperienceScreen() {
     days: 10,
   });
 
+  const isMountedRef = useRef<boolean>(true);
+  const micLockRef = useRef<boolean>(false);
+  const captureCancelledRef = useRef<boolean>(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const micRequestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const finalTranscriptRef = useRef<string>('');
 
@@ -175,25 +193,75 @@ export function VoiceExperienceScreen() {
   const langName = COPY_BY_LANG[language]?.nativeName || 'हिन्दी';
   const errInfo = FAILURE_SCENARIOS[activeFailure];
 
-  const releaseMediaTracks = useCallback(() => {
+  const clearMicTimers = useCallback(() => {
     if (recordTimerRef.current) {
       clearTimeout(recordTimerRef.current);
       recordTimerRef.current = null;
     }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
+    if (stopFallbackTimerRef.current) {
+      clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = null;
+    }
+    if (micRequestTimerRef.current) {
+      clearTimeout(micRequestTimerRef.current);
+      micRequestTimerRef.current = null;
     }
   }, []);
 
-  const stopActiveCapture = useCallback(() => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        // Ignore stop errors
-      }
+  const releaseMediaTracks = useCallback(() => {
+    clearMicTimers();
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
+      mediaStreamRef.current = null;
     }
+  }, [clearMicTimers]);
+
+  const stopActiveCapture = useCallback(() => {
+    captureCancelledRef.current = true;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+        // Safety net: if onstop never fires in a browser, never leave UI stuck in Recording
+        if (stopFallbackTimerRef.current) {
+          clearTimeout(stopFallbackTimerRef.current);
+        }
+        stopFallbackTimerRef.current = setTimeout(() => {
+          stopFallbackTimerRef.current = null;
+          releaseMediaTracks();
+          mediaRecorderRef.current = null;
+          micLockRef.current = false;
+          if (!isMountedRef.current) return;
+          setStage((prev) => {
+            if (prev === 'recording' || prev === 'requesting') {
+              setActiveFailure('noise');
+              setVoiceState('failure');
+              setDiagnosticReason('Recording stopped without audio. Pick a sample command or type below.');
+              return 'error';
+            }
+            return prev;
+          });
+        }, STOP_FALLBACK_TIMEOUT_MS);
+      } catch {
+        releaseMediaTracks();
+        mediaRecorderRef.current = null;
+        micLockRef.current = false;
+        setStage('error');
+        setActiveFailure('noise');
+        setVoiceState('failure');
+      }
+    } else {
+      releaseMediaTracks();
+      micLockRef.current = false;
+      setStage((prev) => (prev === 'requesting' || prev === 'recording' ? 'idle' : prev));
+    }
+
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -201,11 +269,13 @@ export function VoiceExperienceScreen() {
         // Ignore stop errors
       }
     }
-    releaseMediaTracks();
   }, [releaseMediaTracks]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      captureCancelledRef.current = true;
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -214,17 +284,31 @@ export function VoiceExperienceScreen() {
         }
         recognitionRef.current = null;
       }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      mediaRecorderRef.current = null;
       releaseMediaTracks();
     };
   }, [releaseMediaTracks]);
 
   const speakResponse = useCallback(
     async (text: string) => {
+      if (!text.trim()) return;
+      if (!isRealAiMode) {
+        speakPhrase(text, language);
+        return;
+      }
       setStage('speaking');
       await speakWithSarvamOrFallback(text, language);
+      if (!isMountedRef.current) return;
       setStage((prev) => (prev === 'speaking' ? 'confirming' : prev));
     },
-    [language]
+    [language, isRealAiMode]
   );
 
   const processTranscript = useCallback(
@@ -255,12 +339,12 @@ export function VoiceExperienceScreen() {
       };
 
       try {
-        // 1. Fast deterministic rule-based parser first (saves Gemini cost)
+        // 1. Fast deterministic rule-based parser first (local & instant)
         let parsed = parseVoiceCommand(trimmed, ctx);
-        let nluSource = 'Rules';
+        let nluSource = isRealAiMode ? 'Rules' : 'Demo Local Parser';
 
-        // 2. Fall back to Gemini NLU for natural/ambiguous commands when Supabase is configured
-        if (!parsed && isSupabaseConfigured) {
+        // 2. Fall back to Gemini NLU only in authenticated Real AI Mode
+        if (!parsed && isRealAiMode) {
           const geminiResult = await parseIntentWithGemini(trimmed, language, role, ctx);
           if (geminiResult) {
             parsed = geminiResult;
@@ -268,11 +352,16 @@ export function VoiceExperienceScreen() {
           }
         }
 
+        if (!isMountedRef.current) return;
+
         if (!parsed || parsed.type === 'unclear') {
           if (parsed?.type === 'unclear') {
             setSelectedIntent(parsed);
             setPipelineSource(`${sttSource} + ${nluSource}`);
           }
+          setDiagnosticReason(
+            'Could not match an unambiguous command. Try one of the sample commands or rephrase.'
+          );
           setActiveFailure('date');
           setStage('error');
           setVoiceState('failure');
@@ -282,12 +371,15 @@ export function VoiceExperienceScreen() {
           return;
         }
 
+        setDiagnosticReason(null);
         setPipelineSource(`${sttSource} + ${nluSource}`);
         setSelectedIntent(parsed);
         setStage('confirming');
         setVoiceState('understanding');
         void speakResponse(parsed.spokenResponse || parsed.summaryHeadline);
       } catch {
+        if (!isMountedRef.current) return;
+        setDiagnosticReason('Command understanding failed. Please try again or use a sample command.');
         setActiveFailure('offline');
         setStage('error');
         setVoiceState('failure');
@@ -296,6 +388,8 @@ export function VoiceExperienceScreen() {
     [
       role,
       language,
+      isAuthenticated,
+      agreement.uuid,
       agreement.dailyWage,
       agreement.employerName,
       agreement.agreedDays,
@@ -303,13 +397,14 @@ export function VoiceExperienceScreen() {
       confirmedEarnedToDate,
       pendingDaysCount,
       recordedDaysCount,
-      isSupabaseConfigured,
+      isRealAiMode,
       speakResponse,
     ]
   );
 
   const startBrowserSpeechFallback = useCallback(() => {
     if (!speechCtor) {
+      setDiagnosticReason('Browser speech recognition is unavailable. Use sample commands or type below.');
       setActiveFailure('mic');
       setStage('error');
       setVoiceState('failure');
@@ -331,23 +426,36 @@ export function VoiceExperienceScreen() {
 
       let started = false;
       const startTimeout = setTimeout(() => {
-        if (!started) {
+        if (!started && isMountedRef.current) {
           try {
             recognition.abort();
           } catch {
             // Ignore
           }
+          recognitionRef.current = null;
           setActiveFailure('offline');
           setStage('error');
           setVoiceState('failure');
-          setDiagnosticReason('Browser speech recognition did not start. Please type your command.');
+          setDiagnosticReason(
+            'Browser speech recognition did not start. Use Demo Mode sample commands or type below.'
+          );
         }
       }, 2500);
+
+      const maxListenTimeout = setTimeout(() => {
+        if (recognitionRef.current === recognition && isMountedRef.current) {
+          try {
+            recognition.stop();
+          } catch {
+            // Ignore
+          }
+        }
+      }, BROWSER_SPEECH_MAX_MS);
 
       recognition.onstart = () => {
         started = true;
         clearTimeout(startTimeout);
-        setStage('recording');
+        if (isMountedRef.current) setStage('recording');
       };
 
       recognition.onresult = (event) => {
@@ -366,7 +474,7 @@ export function VoiceExperienceScreen() {
           finalTranscriptRef.current = `${finalTranscriptRef.current} ${finalText}`.trim();
         }
         const combined = (finalTranscriptRef.current || interim).trim();
-        if (combined) setLiveTranscript(combined);
+        if (combined && isMountedRef.current) setLiveTranscript(combined);
         if (finalText) {
           try {
             recognition.stop();
@@ -379,20 +487,27 @@ export function VoiceExperienceScreen() {
       recognition.onerror = (event) => {
         started = true;
         clearTimeout(startTimeout);
-        setStage('error');
+        clearTimeout(maxListenTimeout);
+        recognitionRef.current = null;
+        if (!isMountedRef.current) return;
+
         if (event.error === 'aborted') {
           setStage('idle');
           return;
         }
+        setStage('error');
         if (
           event.error === 'not-allowed' ||
           event.error === 'service-not-allowed' ||
           event.error === 'audio-capture'
         ) {
+          setDiagnosticReason('Microphone permission was denied. Use sample commands or type below.');
           setActiveFailure('mic');
         } else if (event.error === 'network') {
+          setDiagnosticReason('Browser speech service unreachable. Use Demo Mode sample commands or type below.');
           setActiveFailure('offline');
         } else {
+          setDiagnosticReason('No clear speech detected. Try again or use a sample command.');
           setActiveFailure('noise');
         }
         setVoiceState('failure');
@@ -401,12 +516,21 @@ export function VoiceExperienceScreen() {
       recognition.onend = () => {
         started = true;
         clearTimeout(startTimeout);
+        clearTimeout(maxListenTimeout);
         recognitionRef.current = null;
+        if (!isMountedRef.current) return;
+
         if (finalTranscriptRef.current) {
           setDetectedLanguage(COPY_BY_LANG[language].speechLang);
-          void processTranscript(finalTranscriptRef.current, 'Browser STT');
+          void processTranscript(
+            finalTranscriptRef.current,
+            isRealAiMode ? 'Browser STT' : 'Browser STT (Demo)'
+          );
         } else {
-          setStage((prev) => (prev === 'recording' || prev === 'requesting' ? 'idle' : prev));
+          setDiagnosticReason('No speech was captured. Tap mic to retry, or pick a sample command.');
+          setActiveFailure('noise');
+          setStage('error');
+          setVoiceState('failure');
         }
       };
 
@@ -416,7 +540,7 @@ export function VoiceExperienceScreen() {
       setActiveFailure('mic');
       setVoiceState('failure');
     }
-  }, [speechCtor, language, processTranscript]);
+  }, [speechCtor, language, isRealAiMode, processTranscript]);
 
   const handleMicToggle = async () => {
     if (stage === 'recording' || stage === 'requesting') {
@@ -424,20 +548,53 @@ export function VoiceExperienceScreen() {
       return;
     }
 
-    // Prefer Sarvam STT via MediaRecorder when Supabase is configured and MediaRecorder is supported
-    if (isSupabaseConfigured && canRecordAudio) {
+    if (micLockRef.current || stage === 'transcribing' || stage === 'understanding') {
+      return;
+    }
+
+    captureCancelledRef.current = false;
+    setDiagnosticReason(null);
+
+    // Use MediaRecorder in Real AI Mode, or when Browser SpeechRecognition is unsupported
+    if (canRecordAudio && (isRealAiMode || !speechCtor)) {
+      micLockRef.current = true;
       try {
         setStage('requesting');
         setLiveTranscript('');
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+        const stream = await new Promise<MediaStream>((resolve, reject) => {
+          micRequestTimerRef.current = setTimeout(() => {
+            reject(new Error('Microphone permission request timed out'));
+          }, MIC_PERMISSION_TIMEOUT_MS);
+
+          navigator.mediaDevices
+            .getUserMedia({ audio: true })
+            .then((s) => {
+              if (micRequestTimerRef.current) {
+                clearTimeout(micRequestTimerRef.current);
+                micRequestTimerRef.current = null;
+              }
+              resolve(s);
+            })
+            .catch((err) => {
+              if (micRequestTimerRef.current) {
+                clearTimeout(micRequestTimerRef.current);
+                micRequestTimerRef.current = null;
+              }
+              reject(err);
+            });
+        });
+
+        if (captureCancelledRef.current || !isMountedRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          micLockRef.current = false;
+          if (isMountedRef.current) setStage('idle');
+          return;
+        }
+
         mediaStreamRef.current = stream;
 
-        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : MediaRecorder.isTypeSupported('audio/webm')
-            ? 'audio/webm'
-            : '';
-
+        const preferredMime = selectSupportedAudioMimeType();
         const recorder = preferredMime
           ? new MediaRecorder(stream, { mimeType: preferredMime })
           : new MediaRecorder(stream);
@@ -452,15 +609,34 @@ export function VoiceExperienceScreen() {
         };
 
         recorder.onstop = async () => {
+          if (stopFallbackTimerRef.current) {
+            clearTimeout(stopFallbackTimerRef.current);
+            stopFallbackTimerRef.current = null;
+          }
           releaseMediaTracks();
+
           const blob = new Blob(audioChunksRef.current, {
-            type: recorder.mimeType || 'audio/webm',
+            type: recorder.mimeType || preferredMime || 'audio/webm',
           });
           audioChunksRef.current = [];
           mediaRecorderRef.current = null;
+          micLockRef.current = false;
+
+          if (!isMountedRef.current) return;
 
           if (blob.size < 256) {
+            setDiagnosticReason('No audio was captured. Speak closer to the mic or use a sample command.');
             setActiveFailure('noise');
+            setStage('error');
+            setVoiceState('failure');
+            return;
+          }
+
+          if (!isRealAiMode) {
+            setDiagnosticReason(
+              'Audio captured in Demo Mode. Sign in for live Sarvam AI transcription, or use a sample command / type below.'
+            );
+            setActiveFailure('offline');
             setStage('error');
             setVoiceState('failure');
             return;
@@ -470,8 +646,10 @@ export function VoiceExperienceScreen() {
           setVoiceState('processing');
           try {
             const stt = await transcribeWithSarvam(blob, language);
+            if (!isMountedRef.current) return;
             setDetectedLanguage(stt.languageCode);
             if (!stt.transcript) {
+              setDiagnosticReason('Sarvam STT returned an empty transcript. Try speaking clearly or type below.');
               setActiveFailure('noise');
               setStage('error');
               setVoiceState('failure');
@@ -479,28 +657,33 @@ export function VoiceExperienceScreen() {
             }
             await processTranscript(stt.transcript, 'Sarvam Saaras');
           } catch (err) {
+            if (!isMountedRef.current) return;
             const msg = err instanceof Error ? err.message : 'Sarvam STT unavailable';
-            setDiagnosticReason(`Sarvam STT failed: ${msg}`);
-            showToast(`${msg}. Trying browser fallback.`);
-            if (speechCtor) {
-              setVoiceState('listening');
-              startBrowserSpeechFallback();
-            } else {
-              setActiveFailure('offline');
-              setStage('error');
-              setVoiceState('failure');
-            }
+            setDiagnosticReason(`Sarvam STT failed: ${msg}. You can use Demo Mode sample commands or type below.`);
+            showToast(`${msg}. Switched to fallback options.`);
+            setActiveFailure('offline');
+            setStage('error');
+            setVoiceState('failure');
           }
         };
 
         recorder.onerror = () => {
+          if (stopFallbackTimerRef.current) {
+            clearTimeout(stopFallbackTimerRef.current);
+            stopFallbackTimerRef.current = null;
+          }
           releaseMediaTracks();
+          mediaRecorderRef.current = null;
+          micLockRef.current = false;
+          if (!isMountedRef.current) return;
+          setDiagnosticReason('Microphone recorder encountered an error. Use sample commands or type below.');
           setActiveFailure('mic');
           setStage('error');
           setVoiceState('failure');
         };
 
-        recorder.start();
+        recorder.start(250);
+        micLockRef.current = false;
         setStage('recording');
         recordTimerRef.current = setTimeout(() => {
           if (mediaRecorderRef.current?.state === 'recording') {
@@ -510,18 +693,22 @@ export function VoiceExperienceScreen() {
         return;
       } catch (err) {
         releaseMediaTracks();
+        micLockRef.current = false;
+        if (!isMountedRef.current) return;
+
         const name = err instanceof Error ? err.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setDiagnosticReason('Microphone permission denied. Allow mic access or use Demo Mode sample commands.');
           setActiveFailure('mic');
           setStage('error');
           setVoiceState('failure');
           return;
         }
-        // Fallback to browser SpeechRecognition if MediaRecorder fails
-        if (speechCtor) {
-          startBrowserSpeechFallback();
-          return;
-        }
+        setDiagnosticReason(
+          err instanceof Error
+            ? `${err.message}. Use Demo Mode sample commands or type below.`
+            : 'Microphone unavailable. Use Demo Mode sample commands or type below.'
+        );
         setActiveFailure('mic');
         setStage('error');
         setVoiceState('failure');
@@ -534,7 +721,10 @@ export function VoiceExperienceScreen() {
       return;
     }
 
-    showToast('Microphone capture unavailable. Please type your command below.');
+    setDiagnosticReason('Microphone capture is unavailable in this browser. Pick a sample command or type below.');
+    setActiveFailure('mic');
+    setStage('error');
+    setVoiceState('failure');
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
@@ -645,10 +835,13 @@ export function VoiceExperienceScreen() {
   ];
 
   const isMutation = selectedIntent.requiresConfirmation !== false;
+  const isRoleAuthorized = isIntentAuthorizedForRole(selectedIntent.type, role);
   const isRecording = stage === 'recording';
-  const ttsNotice = SARVAM_TTS_SUPPORTED_LANGUAGES.has(language)
-    ? 'Sarvam Bulbul TTS + Browser fallback'
-    : 'Browser TTS (Sarvam TTS does not support Nepali)';
+  const ttsNotice = !isRealAiMode
+    ? 'Browser TTS (Demo Mode)'
+    : SARVAM_TTS_SUPPORTED_LANGUAGES.has(language)
+      ? 'Sarvam Bulbul TTS + Browser fallback'
+      : 'Browser TTS (Sarvam TTS does not support Nepali)';
 
   return (
     <div className="min-h-full bg-light-surface flex flex-col justify-between">
@@ -672,20 +865,27 @@ export function VoiceExperienceScreen() {
           <span className="font-headline text-[16px] font-bold text-light-on-surface">
             {copy.talkTitle}
           </span>
-          <span className="font-label text-[11px] font-bold text-accent tracking-[0.2px]">
+          <span
+            data-testid="voice-status"
+            className="font-label text-[11px] font-bold text-accent tracking-[0.2px]"
+          >
             {stage === 'recording'
               ? 'Recording (tap to stop)'
               : stage === 'transcribing'
-                ? 'Sarvam Transcribing...'
+                ? 'Transcribing...'
                 : stage === 'understanding'
-                  ? 'Understanding Intent...'
-                  : stage === 'requesting'
-                    ? 'Requesting Mic Permission...'
-                    : isSupabaseConfigured
-                      ? 'Sarvam AI + Gemini Ready'
-                      : speechCtor
-                        ? 'Browser Speech Ready'
-                        : 'Text Fallback Mode'}
+                  ? 'Understanding command...'
+                  : stage === 'confirming'
+                    ? 'Awaiting confirmation'
+                    : stage === 'success'
+                      ? 'Completed'
+                      : stage === 'error'
+                        ? 'Recoverable error'
+                        : stage === 'requesting'
+                          ? 'Requesting Mic Permission...'
+                          : isRealAiMode
+                            ? 'Sarvam AI + Gemini Connected'
+                            : 'Demo Mode • Local Parser'}
           </span>
         </div>
 
@@ -912,9 +1112,36 @@ export function VoiceExperienceScreen() {
               <h1 className="font-headline text-[22px] leading-[28px] font-semibold text-light-on-surface text-balance">
                 {selectedIntent.summaryHeadline}
               </h1>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="px-2.5 py-0.5 rounded-full bg-light-primary-container text-light-on-primary-container font-label text-[11px] font-bold">
+                  Intent: {selectedIntent.type}
+                </span>
+                {selectedIntent.amount !== undefined && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-light-surface-container-low text-light-on-surface font-label text-[11px] font-bold">
+                    ₹{selectedIntent.amount.toLocaleString('en-IN')}
+                  </span>
+                )}
+                {selectedIntent.hours !== undefined && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-light-surface-container-low text-light-on-surface font-label text-[11px] font-bold">
+                    {selectedIntent.hours} hrs
+                  </span>
+                )}
+                {selectedIntent.days !== undefined && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-light-surface-container-low text-light-on-surface font-label text-[11px] font-bold">
+                    {selectedIntent.days} day(s)
+                  </span>
+                )}
+              </div>
               <p className="font-body text-[14px] text-light-on-surface-variant">
                 {selectedIntent.summaryDetail}
               </p>
+              {!isRoleAuthorized && (
+                <p className="font-body text-[12px] text-light-error font-medium">
+                  {role === 'worker'
+                    ? 'Role check: This action requires an Employer account.'
+                    : 'Role check: This action requires a Worker account.'}
+                </p>
+              )}
               {selectedIntent.spokenResponse && (
                 <p className="font-body text-[12px] text-light-on-surface-variant italic">
                   {ttsNotice}: &ldquo;{selectedIntent.spokenResponse}&rdquo;
@@ -924,7 +1151,7 @@ export function VoiceExperienceScreen() {
               <div className="flex flex-col gap-2 pt-2">
                 <button
                   type="button"
-                  disabled={isExecuting}
+                  disabled={isExecuting || !isRoleAuthorized}
                   onClick={handleConfirmIntent}
                   className="w-full inline-flex items-center justify-center min-h-[48px] px-6 py-3 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors font-label text-[14px] font-bold disabled:opacity-50 cursor-pointer"
                 >
@@ -936,11 +1163,12 @@ export function VoiceExperienceScreen() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    setStage('idle');
                     setVoiceState(
                       selectedIntent.type === 'agreement' ? 'clarification' : 'listening'
-                    )
-                  }
+                    );
+                  }}
                   className="w-full inline-flex items-center justify-center min-h-[48px] px-4 py-3 rounded-full bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:bg-light-surface-container-low transition-colors font-label text-[14px] font-bold cursor-pointer"
                 >
                   {isMutation ? copy.changeDetails : 'Ask Another Question'}
@@ -1036,16 +1264,22 @@ export function VoiceExperienceScreen() {
                 </span>
               </div>
               <p className="font-body text-[14px] text-light-on-surface">{errInfo.body}</p>
-              <div className="flex gap-2">
+              {diagnosticReason && (
+                <p className="font-body text-[12px] text-accent font-medium">
+                  {diagnosticReason}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     setStage('idle');
+                    setDiagnosticReason(null);
                     setVoiceState('listening');
                   }}
                   className="flex-1 inline-flex items-center justify-center min-h-[48px] px-4 rounded-full bg-light-surface-container-lowest border border-light-outline-variant text-light-primary font-label text-[14px] font-bold cursor-pointer"
                 >
-                  Try Again
+                  Use Sample / Type
                 </button>
                 <button
                   type="button"

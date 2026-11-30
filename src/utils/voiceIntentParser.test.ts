@@ -113,3 +113,46 @@ test('parses explicit hours without inventing wage when no verified agreement ex
   assert.equal(res?.summaryHeadline.includes('850'), false);
   assert.equal(res?.summaryDetail.includes('Suresh'), false);
 });
+
+test('verifies all 8 essential hackathon demo commands in Hindi and English', () => {
+  // Hindi
+  const hiHours = parseVoiceCommand('आज मैंने 8 घंटे काम किया।', WORKER_CTX);
+  assert.equal(hiHours?.type, 'work_today');
+  assert.equal(hiHours?.hours, 8);
+  assert.equal(hiHours?.requiresConfirmation, true);
+
+  const hiWages = parseVoiceCommand('मुझे मेरी मजदूरी दिखाओ।', WORKER_CTX);
+  assert.equal(hiWages?.type, 'show_wages');
+  assert.equal(hiWages?.requiresConfirmation, false);
+
+  const hiWorked = parseVoiceCommand('आज मैंने काम किया।', WORKER_CTX);
+  assert.equal(hiWorked?.type, 'work_today');
+  assert.equal(hiWorked?.requiresConfirmation, true);
+
+  const hiAdvance = parseVoiceCommand('500 रुपये एडवांस चाहिए।', WORKER_CTX);
+  assert.equal(hiAdvance?.type, 'advance');
+  assert.equal(hiAdvance?.amount, 500);
+  assert.equal(hiAdvance?.requiresConfirmation, true);
+
+  // English
+  const enWorked = parseVoiceCommand('I worked today.', WORKER_CTX);
+  assert.equal(enWorked?.type, 'work_today');
+  assert.equal(enWorked?.requiresConfirmation, true);
+
+  const enWages = parseVoiceCommand('Show my wages.', WORKER_CTX);
+  assert.equal(enWages?.type, 'show_wages');
+  assert.equal(enWages?.requiresConfirmation, false);
+
+  const enPayment = parseVoiceCommand('Record a payment of 1000 rupees.', EMPLOYER_CTX);
+  assert.equal(enPayment?.type, 'payment');
+  assert.equal(enPayment?.amount, 1000);
+  assert.equal(enPayment?.requiresConfirmation, true);
+
+  const enAdvance = parseVoiceCommand('Take 500 advance.', WORKER_CTX);
+  assert.equal(enAdvance?.type, 'advance');
+  assert.equal(enAdvance?.amount, 500);
+  assert.equal(enAdvance?.requiresConfirmation, true);
+
+  // Ambiguous command must be rejected
+  assert.equal(parseVoiceCommand('आज मैंने 100 रुपये का काम किया।', WORKER_CTX), null);
+});
