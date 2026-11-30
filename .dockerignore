@@ -1,0 +1,15 @@
+node_modules
+dist
+build
+coverage
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+supabase/.temp
+.antigravity
+.vscode
+*.log
+.DS_Store
+Apna_Haq_Idea_Deck.pptx
