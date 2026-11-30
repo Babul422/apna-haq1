@@ -145,6 +145,11 @@ export function VoiceExperienceScreen() {
   const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [detectedLanguage, setDetectedLanguage] = useState<string>(COPY_BY_LANG[language].speechLang);
   const [pipelineSource, setPipelineSource] = useState<string>('Ready');
+  const [diagnosticReason, setDiagnosticReason] = useState<string | null>(
+    !isSupabaseConfigured
+      ? 'Supabase env vars missing in this build — using Browser Speech / Rules'
+      : null
+  );
   const [manualInput, setManualInput] = useState<string>('');
   const [clarifiedAmount, setClarifiedAmount] = useState<string>(String(agreement.dailyWage || 850));
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
@@ -324,7 +329,24 @@ export function VoiceExperienceScreen() {
       setStage('requesting');
       setLiveTranscript('');
 
+      let started = false;
+      const startTimeout = setTimeout(() => {
+        if (!started) {
+          try {
+            recognition.abort();
+          } catch {
+            // Ignore
+          }
+          setActiveFailure('offline');
+          setStage('error');
+          setVoiceState('failure');
+          setDiagnosticReason('Browser speech recognition did not start. Please type your command.');
+        }
+      }, 2500);
+
       recognition.onstart = () => {
+        started = true;
+        clearTimeout(startTimeout);
         setStage('recording');
       };
 
@@ -355,6 +377,8 @@ export function VoiceExperienceScreen() {
       };
 
       recognition.onerror = (event) => {
+        started = true;
+        clearTimeout(startTimeout);
         setStage('error');
         if (event.error === 'aborted') {
           setStage('idle');
@@ -375,6 +399,8 @@ export function VoiceExperienceScreen() {
       };
 
       recognition.onend = () => {
+        started = true;
+        clearTimeout(startTimeout);
         recognitionRef.current = null;
         if (finalTranscriptRef.current) {
           setDetectedLanguage(COPY_BY_LANG[language].speechLang);
@@ -454,7 +480,8 @@ export function VoiceExperienceScreen() {
             await processTranscript(stt.transcript, 'Sarvam Saaras');
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Sarvam STT unavailable';
-            showToast(`${msg}. Trying fallback.`);
+            setDiagnosticReason(`Sarvam STT failed: ${msg}`);
+            showToast(`${msg}. Trying browser fallback.`);
             if (speechCtor) {
               setVoiceState('listening');
               startBrowserSpeechFallback();
@@ -761,6 +788,11 @@ export function VoiceExperienceScreen() {
                   ? `"${liveTranscript}"`
                   : 'Speak or type a command (e.g. "आज मैंने 8 घंटे काम किया")'}
               </p>
+              {diagnosticReason && (
+                <p className="font-body text-[11px] text-accent mt-1">
+                  Diagnostic: {diagnosticReason}
+                </p>
+              )}
             </div>
 
             {/* Text Fallback Input */}

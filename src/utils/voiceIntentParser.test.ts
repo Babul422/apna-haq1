@@ -44,6 +44,10 @@ test('parses worker wage and history queries without mutation confirmation', () 
   const wagesHi = parseVoiceCommand('मेरा बकाया कितना है?', WORKER_CTX);
   assert.equal(wagesHi?.type, 'show_wages');
 
+  const wagesHiShow = parseVoiceCommand('मुझे मेरी मजदूरी दिखाओ।', WORKER_CTX);
+  assert.equal(wagesHiShow?.type, 'show_wages');
+  assert.equal(wagesHiShow?.requiresConfirmation, false);
+
   const hist = parseVoiceCommand('Show my work history.', WORKER_CTX);
   assert.equal(hist?.type, 'show_work_history');
 });
@@ -91,6 +95,7 @@ test('parses agreement creation and view commands', () => {
 test('returns null for unrecognized/ambiguous utterances including garbled numbers', () => {
   assert.equal(parseVoiceCommand('hello what is the weather', WORKER_CTX), null);
   assert.equal(parseVoiceCommand('आज मैंने आईएफएस 100 का काम किया', WORKER_CTX), null);
+  assert.equal(parseVoiceCommand('आज मैंने 100 रुपये का काम किया।', WORKER_CTX), null);
   assert.equal(parseVoiceCommand('   ', WORKER_CTX), null);
 });
 
