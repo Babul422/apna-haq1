@@ -84,13 +84,25 @@ export type VoiceState =
   | 'clarification'
   | 'failure';
 
-export type VoiceIntentType = 'agreement' | 'work_today' | 'payment' | 'advance';
+export type VoiceIntentType =
+  | 'agreement'
+  | 'work_today'
+  | 'payment'
+  | 'advance'
+  | 'confirm_attendance'
+  | 'show_wages'
+  | 'show_work_history'
+  | 'show_pending_work'
+  | 'show_pending_payments'
+  | 'show_agreement';
 
 export interface VoiceIntentPayload {
   type: VoiceIntentType;
   transcript: string;
   summaryHeadline: string;
   summaryDetail: string;
+  spokenResponse?: string;
+  requiresConfirmation?: boolean;
   amount?: number;
   days?: number;
 }

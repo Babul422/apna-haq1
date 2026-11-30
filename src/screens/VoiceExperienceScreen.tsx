@@ -1,9 +1,77 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApnaHaq } from '../context/ApnaHaqContext';
-import { COPY_BY_LANG, speakPhrase } from '../data/localization';
+import { COPY_BY_LANG } from '../data/localization';
+import {
+  parseIntentWithGemini,
+  SARVAM_TTS_SUPPORTED_LANGUAGES,
+  speakWithSarvamOrFallback,
+  transcribeWithSarvam,
+} from '../services/voiceService';
 import { VoiceIntentPayload, VoiceState } from '../types';
+import { parseVoiceCommand, VoiceMetricsContext } from '../utils/voiceIntentParser';
+import { isIntentAuthorizedForRole } from '../utils/voiceIntentSchema';
 
 type FailureKey = 'noise' | 'mic' | 'offline' | 'date';
+type PipelineStage =
+  | 'idle'
+  | 'requesting'
+  | 'recording'
+  | 'transcribing'
+  | 'understanding'
+  | 'confirming'
+  | 'executing'
+  | 'speaking'
+  | 'success'
+  | 'error';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike extends Event {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
+  };
+}
+
+interface SpeechRecognitionErrorEventLike extends Event {
+  error: string;
+}
+
+interface SpeechRecognitionLike extends EventTarget {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+  onstart: ((this: SpeechRecognitionLike, ev: Event) => unknown) | null;
+  onresult: ((this: SpeechRecognitionLike, ev: SpeechRecognitionEventLike) => unknown) | null;
+  onerror: ((this: SpeechRecognitionLike, ev: SpeechRecognitionErrorEventLike) => unknown) | null;
+  onend: ((this: SpeechRecognitionLike, ev: Event) => unknown) | null;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+const MAX_RECORDING_MS = 28000;
 
 const FAILURE_SCENARIOS: Record<
   FailureKey,
@@ -12,72 +80,36 @@ const FAILURE_SCENARIOS: Record<
   noise: {
     label: 'Noise',
     icon: 'graphic_eq',
-    title: 'Too much background noise',
-    body: 'I heard construction or traffic noise nearby. Move to a quieter spot or enter the details manually below.',
+    title: 'Could not hear clearly',
+    body: 'No clear speech was detected or background noise interfered. Try speaking closer to the mic or type your command below.',
   },
   mic: {
     label: 'Mic Denied',
     icon: 'mic_off',
     title: 'Microphone permission needed',
-    body: 'Apna Haq needs microphone access to listen. Allow permission in your phone settings or enter details manually.',
+    body: 'Apna Haq needs microphone access to listen. Allow permission in your browser settings or type your command manually.',
   },
   offline: {
     label: 'No Internet',
     icon: 'wifi_off',
-    title: 'Internet unavailable',
-    body: "Voice understanding needs an internet connection. You can still record today's work or type details offline.",
+    title: 'Speech service unavailable',
+    body: 'Sarvam / Gemini voice services need an internet connection. You can still type commands or use quick presets.',
   },
   date: {
-    label: 'Date Unclear',
+    label: 'Unclear Command',
     icon: 'event_busy',
-    title: 'Unrecognized date',
-    body: "I wasn't sure which date you meant. Please confirm the exact start date manually so your record stays accurate.",
+    title: 'Could not match command',
+    body: 'Try phrases like "I worked today", "आज मैंने 8 घंटे काम किया", "Show my wages", or "Record a payment of 1000 rupees".',
   },
 };
 
-const SAMPLE_INTENTS: { chip: string; payload: VoiceIntentPayload }[] = [
-  {
-    chip: '10 days at ₹850/day',
-    payload: {
-      type: 'agreement',
-      transcript: 'I will work for 10 days at ₹850 per day.',
-      summaryHeadline: 'I understood 10 working days at ₹850 per day.',
-      summaryDetail: 'Expected total: ₹8,500. Is this correct?',
-      amount: 850,
-      days: 10,
-    },
-  },
-  {
-    chip: 'I worked today',
-    payload: {
-      type: 'work_today',
-      transcript: 'I worked today at the site.',
-      summaryHeadline: 'Log today as a completed workday at ₹850.',
-      summaryDetail: 'This will be sent to Suresh Contractors for confirmation.',
-      amount: 850,
-      days: 1,
-    },
-  },
-  {
-    chip: 'Received ₹1,000 payment',
-    payload: {
-      type: 'payment',
-      transcript: 'Suresh paid me ₹1,000 today.',
-      summaryHeadline: 'Record payment of ₹1,000 from Suresh Contractors.',
-      summaryDetail: 'Your outstanding owed balance will update immediately.',
-      amount: 1000,
-    },
-  },
-  {
-    chip: 'Took ₹500 advance',
-    payload: {
-      type: 'advance',
-      transcript: 'I took ₹500 advance for expenses.',
-      summaryHeadline: 'Record advance of ₹500 received today.',
-      summaryDetail: 'This will be deducted from your remaining owed balance.',
-      amount: 500,
-    },
-  },
+const SAMPLE_COMMANDS = [
+  '10 days at ₹850/day',
+  'I worked today',
+  'आज मैंने 8 घंटे काम किया',
+  'Show my wages',
+  'Record a payment of 1000 rupees',
+  'Took 500 advance',
 ];
 
 export function VoiceExperienceScreen() {
@@ -85,60 +117,457 @@ export function VoiceExperienceScreen() {
     copy,
     role,
     language,
+    agreement,
+    stillOwed,
+    confirmedEarnedToDate,
+    pendingDaysCount,
+    recordedDaysCount,
+    isAuthenticated,
+    isSupabaseConfigured,
     navigate,
     logWorkedToday,
+    confirmPendingDaysForRamesh,
     addPaymentOrAdvance,
     updateAgreement,
     setAgreementModalOpen,
+    showToast,
   } = useApnaHaq();
 
-  const [voiceState, setVoiceState] = useState<VoiceState>('listening');
-  const [activeFailure, setActiveFailure] = useState<FailureKey>('noise');
-  const [selectedIntent, setSelectedIntent] = useState<VoiceIntentPayload>(
-    SAMPLE_INTENTS[0].payload
-  );
-  const [clarifiedAmount, setClarifiedAmount] = useState('850');
+  const speechCtor = getSpeechRecognitionCtor();
+  const canRecordAudio =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined';
 
-  const returnScreen =
-    role === 'employer' ? 'employer-dashboard' : 'worker-dashboard';
+  const [voiceState, setVoiceState] = useState<VoiceState>('listening');
+  const [stage, setStage] = useState<PipelineStage>('idle');
+  const [activeFailure, setActiveFailure] = useState<FailureKey>('noise');
+  const [liveTranscript, setLiveTranscript] = useState<string>('');
+  const [detectedLanguage, setDetectedLanguage] = useState<string>(COPY_BY_LANG[language].speechLang);
+  const [pipelineSource, setPipelineSource] = useState<string>('Ready');
+  const [manualInput, setManualInput] = useState<string>('');
+  const [clarifiedAmount, setClarifiedAmount] = useState<string>(String(agreement.dailyWage || 850));
+  const [isExecuting, setIsExecuting] = useState<boolean>(false);
+  const [selectedIntent, setSelectedIntent] = useState<VoiceIntentPayload>({
+    type: 'agreement',
+    transcript: '10 days at ₹850/day',
+    summaryHeadline: 'I understood 10 working days at ₹850 per day.',
+    summaryDetail: 'Expected total: ₹8,500. Is this correct?',
+    spokenResponse: 'I understood 10 working days at 850 rupees per day.',
+    requiresConfirmation: true,
+    amount: 850,
+    days: 10,
+  });
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const finalTranscriptRef = useRef<string>('');
+
+  const returnScreen = role === 'employer' ? 'employer-dashboard' : 'worker-dashboard';
+  const langName = COPY_BY_LANG[language]?.nativeName || 'हिन्दी';
+  const errInfo = FAILURE_SCENARIOS[activeFailure];
+
+  const releaseMediaTracks = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearTimeout(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  }, []);
+
+  const stopActiveCapture = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    releaseMediaTracks();
+  }, [releaseMediaTracks]);
 
   useEffect(() => {
-    if (voiceState !== 'processing') return;
-    const timer = setTimeout(() => {
-      setVoiceState('understanding');
-    }, 1100);
-    return () => clearTimeout(timer);
-  }, [voiceState]);
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // Ignore
+        }
+        recognitionRef.current = null;
+      }
+      releaseMediaTracks();
+    };
+  }, [releaseMediaTracks]);
 
-  const startCapture = (intent?: VoiceIntentPayload) => {
-    const next = intent || selectedIntent;
-    setSelectedIntent(next);
-    setVoiceState('processing');
-    speakPhrase(next.transcript, language);
+  const speakResponse = useCallback(
+    async (text: string) => {
+      setStage('speaking');
+      await speakWithSarvamOrFallback(text, language);
+      setStage((prev) => (prev === 'speaking' ? 'confirming' : prev));
+    },
+    [language]
+  );
+
+  const processTranscript = useCallback(
+    async (text: string, sttSource: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) {
+        setActiveFailure('noise');
+        setStage('error');
+        setVoiceState('failure');
+        return;
+      }
+
+      setLiveTranscript(trimmed);
+      setStage('understanding');
+      setVoiceState('processing');
+
+      const ctx: VoiceMetricsContext = {
+        role,
+        language,
+        dailyWage: agreement.dailyWage || 850,
+        stillOwed,
+        confirmedEarnedToDate,
+        pendingDaysCount,
+        recordedDaysCount,
+        employerName: agreement.employerName,
+        agreedDays: agreement.agreedDays || 10,
+      };
+
+      // 1. Fast deterministic rule-based parser first (saves Gemini cost)
+      let parsed = parseVoiceCommand(trimmed, ctx);
+      let nluSource = 'Rules';
+
+      // 2. Fall back to Gemini NLU for natural/ambiguous commands when Supabase is configured
+      if (!parsed && isSupabaseConfigured) {
+        const geminiResult = await parseIntentWithGemini(trimmed, language, role, ctx);
+        if (geminiResult) {
+          parsed = geminiResult;
+          nluSource = 'Gemini';
+        }
+      }
+
+      if (!parsed) {
+        setActiveFailure('date');
+        setStage('error');
+        setVoiceState('failure');
+        return;
+      }
+
+      setPipelineSource(`${sttSource} + ${nluSource}`);
+      setSelectedIntent(parsed);
+      setStage('confirming');
+      setVoiceState('understanding');
+      void speakResponse(parsed.spokenResponse || parsed.summaryHeadline);
+    },
+    [
+      role,
+      language,
+      agreement.dailyWage,
+      agreement.employerName,
+      agreement.agreedDays,
+      stillOwed,
+      confirmedEarnedToDate,
+      pendingDaysCount,
+      recordedDaysCount,
+      isSupabaseConfigured,
+      speakResponse,
+    ]
+  );
+
+  const startBrowserSpeechFallback = useCallback(() => {
+    if (!speechCtor) {
+      setActiveFailure('mic');
+      setStage('error');
+      setVoiceState('failure');
+      return;
+    }
+
+    try {
+      const recognition = new speechCtor();
+      recognitionRef.current = recognition;
+      finalTranscriptRef.current = '';
+
+      recognition.lang = COPY_BY_LANG[language].speechLang;
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.maxAlternatives = 1;
+
+      setStage('requesting');
+      setLiveTranscript('');
+
+      recognition.onstart = () => {
+        setStage('recording');
+      };
+
+      recognition.onresult = (event) => {
+        let interim = '';
+        let finalText = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const res = event.results[i];
+          const text = res[0]?.transcript ?? '';
+          if (res.isFinal) {
+            finalText += text;
+          } else {
+            interim += text;
+          }
+        }
+        if (finalText) {
+          finalTranscriptRef.current = `${finalTranscriptRef.current} ${finalText}`.trim();
+        }
+        const combined = (finalTranscriptRef.current || interim).trim();
+        if (combined) setLiveTranscript(combined);
+        if (finalText) {
+          try {
+            recognition.stop();
+          } catch {
+            // Ignore
+          }
+        }
+      };
+
+      recognition.onerror = (event) => {
+        setStage('error');
+        if (event.error === 'aborted') {
+          setStage('idle');
+          return;
+        }
+        if (
+          event.error === 'not-allowed' ||
+          event.error === 'service-not-allowed' ||
+          event.error === 'audio-capture'
+        ) {
+          setActiveFailure('mic');
+        } else if (event.error === 'network') {
+          setActiveFailure('offline');
+        } else {
+          setActiveFailure('noise');
+        }
+        setVoiceState('failure');
+      };
+
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        if (finalTranscriptRef.current) {
+          setDetectedLanguage(COPY_BY_LANG[language].speechLang);
+          void processTranscript(finalTranscriptRef.current, 'Browser STT');
+        } else {
+          setStage((prev) => (prev === 'recording' || prev === 'requesting' ? 'idle' : prev));
+        }
+      };
+
+      recognition.start();
+    } catch {
+      setStage('error');
+      setActiveFailure('mic');
+      setVoiceState('failure');
+    }
+  }, [speechCtor, language, processTranscript]);
+
+  const handleMicToggle = async () => {
+    if (stage === 'recording' || stage === 'requesting') {
+      stopActiveCapture();
+      return;
+    }
+
+    // Prefer Sarvam STT via MediaRecorder when Supabase is configured and MediaRecorder is supported
+    if (isSupabaseConfigured && canRecordAudio) {
+      try {
+        setStage('requesting');
+        setLiveTranscript('');
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+
+        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/webm')
+            ? 'audio/webm'
+            : '';
+
+        const recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
+
+        mediaRecorderRef.current = recorder;
+        audioChunksRef.current = [];
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          releaseMediaTracks();
+          const blob = new Blob(audioChunksRef.current, {
+            type: recorder.mimeType || 'audio/webm',
+          });
+          audioChunksRef.current = [];
+          mediaRecorderRef.current = null;
+
+          if (blob.size < 256) {
+            setActiveFailure('noise');
+            setStage('error');
+            setVoiceState('failure');
+            return;
+          }
+
+          setStage('transcribing');
+          setVoiceState('processing');
+          try {
+            const stt = await transcribeWithSarvam(blob, language);
+            setDetectedLanguage(stt.languageCode);
+            if (!stt.transcript) {
+              setActiveFailure('noise');
+              setStage('error');
+              setVoiceState('failure');
+              return;
+            }
+            await processTranscript(stt.transcript, 'Sarvam Saaras');
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Sarvam STT unavailable';
+            showToast(`${msg}. Trying fallback.`);
+            if (speechCtor) {
+              setVoiceState('listening');
+              startBrowserSpeechFallback();
+            } else {
+              setActiveFailure('offline');
+              setStage('error');
+              setVoiceState('failure');
+            }
+          }
+        };
+
+        recorder.onerror = () => {
+          releaseMediaTracks();
+          setActiveFailure('mic');
+          setStage('error');
+          setVoiceState('failure');
+        };
+
+        recorder.start();
+        setStage('recording');
+        recordTimerRef.current = setTimeout(() => {
+          if (mediaRecorderRef.current?.state === 'recording') {
+            mediaRecorderRef.current.stop();
+          }
+        }, MAX_RECORDING_MS);
+        return;
+      } catch (err) {
+        releaseMediaTracks();
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setActiveFailure('mic');
+          setStage('error');
+          setVoiceState('failure');
+          return;
+        }
+        // Fallback to browser SpeechRecognition if MediaRecorder fails
+        if (speechCtor) {
+          startBrowserSpeechFallback();
+          return;
+        }
+        setActiveFailure('mic');
+        setStage('error');
+        setVoiceState('failure');
+        return;
+      }
+    }
+
+    if (speechCtor) {
+      startBrowserSpeechFallback();
+      return;
+    }
+
+    showToast('Microphone capture unavailable. Please type your command below.');
+  };
+
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualInput.trim()) return;
+    setDetectedLanguage(COPY_BY_LANG[language].speechLang);
+    void processTranscript(manualInput, 'Text Input');
+    setManualInput('');
   };
 
   const handleConfirmIntent = () => {
-    if (selectedIntent.type === 'work_today') {
-      logWorkedToday();
-      navigate('work-records');
+    if (isExecuting) return;
+
+    if (!isIntentAuthorizedForRole(selectedIntent.type, role)) {
+      showToast(
+        role === 'worker'
+          ? 'This action requires a verified employer account.'
+          : 'This action requires a worker account.'
+      );
       return;
     }
-    if (selectedIntent.type === 'payment') {
-      addPaymentOrAdvance('payment', selectedIntent.amount || 1000, 'Voice entry');
-      navigate('payments');
-      return;
-    }
-    if (selectedIntent.type === 'advance') {
-      addPaymentOrAdvance('advance', selectedIntent.amount || 500, 'Voice entry');
-      navigate('payments');
-      return;
-    }
-    if (selectedIntent.type === 'agreement') {
-      updateAgreement({
-        dailyWage: selectedIntent.amount || 850,
-        agreedDays: selectedIntent.days || 10,
-      });
-      navigate('agreement');
+
+    setIsExecuting(true);
+    setStage('executing');
+
+    try {
+      switch (selectedIntent.type) {
+        case 'work_today':
+          logWorkedToday();
+          setStage('success');
+          navigate('work-records');
+          return;
+        case 'confirm_attendance':
+          confirmPendingDaysForRamesh();
+          setStage('success');
+          navigate('work-records');
+          return;
+        case 'payment':
+          addPaymentOrAdvance('payment', selectedIntent.amount || 1000, 'Voice entry');
+          setStage('success');
+          navigate('payments');
+          return;
+        case 'advance':
+          addPaymentOrAdvance('advance', selectedIntent.amount || 500, 'Voice entry');
+          setStage('success');
+          navigate('payments');
+          return;
+        case 'agreement':
+          if (isAuthenticated && !agreement.uuid) {
+            navigate('agreement');
+            setAgreementModalOpen(true);
+            return;
+          }
+          updateAgreement({
+            dailyWage: selectedIntent.amount || 850,
+            agreedDays: selectedIntent.days || 10,
+          });
+          setStage('success');
+          navigate('agreement');
+          return;
+        case 'show_wages':
+        case 'show_pending_payments':
+          navigate('payments');
+          return;
+        case 'show_work_history':
+        case 'show_pending_work':
+          navigate('work-records');
+          return;
+        case 'show_agreement':
+          navigate('agreement');
+          return;
+      }
+    } finally {
+      setIsExecuting(false);
     }
   };
 
@@ -147,15 +576,20 @@ export function VoiceExperienceScreen() {
     const amt = Math.max(100, Math.round(Number(clarifiedAmount) || 850));
     const days = selectedIntent.days || 10;
     const total = amt * days;
-    setSelectedIntent({
+    const updated: VoiceIntentPayload = {
       type: 'agreement',
       transcript: `I will work for ${days} days at ₹${amt} per day.`,
       summaryHeadline: `I understood ${days} working days at ₹${amt.toLocaleString('en-IN')} per day.`,
       summaryDetail: `Expected total: ₹${total.toLocaleString('en-IN')}. Is this correct?`,
+      spokenResponse: `Updated to ${days} days at ${amt} rupees per day.`,
+      requiresConfirmation: true,
       amount: amt,
       days,
-    });
+    };
+    setSelectedIntent(updated);
+    setStage('confirming');
     setVoiceState('understanding');
+    void speakResponse(updated.spokenResponse || updated.summaryHeadline);
   };
 
   const tabs: { id: VoiceState; label: string }[] = [
@@ -166,8 +600,11 @@ export function VoiceExperienceScreen() {
     { id: 'failure', label: copy.voiceTabErrors },
   ];
 
-  const errInfo = FAILURE_SCENARIOS[activeFailure];
-  const langName = COPY_BY_LANG[language]?.nativeName || 'हिन्दी';
+  const isMutation = selectedIntent.requiresConfirmation !== false;
+  const isRecording = stage === 'recording';
+  const ttsNotice = SARVAM_TTS_SUPPORTED_LANGUAGES.has(language)
+    ? 'Sarvam Bulbul TTS + Browser fallback'
+    : 'Browser TTS (Sarvam TTS does not support Nepali)';
 
   return (
     <div className="min-h-full bg-light-surface flex flex-col justify-between">
@@ -175,7 +612,10 @@ export function VoiceExperienceScreen() {
       <header className="sticky top-0 z-30 bg-light-surface border-b border-light-outline-variant/40 px-4 py-3 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => navigate(returnScreen)}
+          onClick={() => {
+            stopActiveCapture();
+            navigate(returnScreen);
+          }}
           aria-label="Close voice assistant"
           className="inline-flex items-center justify-center w-[40px] h-[40px] rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors cursor-pointer"
         >
@@ -189,16 +629,28 @@ export function VoiceExperienceScreen() {
             {copy.talkTitle}
           </span>
           <span className="font-label text-[11px] font-bold text-accent tracking-[0.2px]">
-            {copy.simulatedVoiceBadge}
+            {stage === 'recording'
+              ? 'Recording (tap to stop)'
+              : stage === 'transcribing'
+                ? 'Sarvam Transcribing...'
+                : stage === 'understanding'
+                  ? 'Understanding Intent...'
+                  : stage === 'requesting'
+                    ? 'Requesting Mic Permission...'
+                    : isSupabaseConfigured
+                      ? 'Sarvam AI + Gemini Ready'
+                      : speechCtor
+                        ? 'Browser Speech Ready'
+                        : 'Text Fallback Mode'}
           </span>
         </div>
 
         <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-light-surface-container-low text-light-on-surface font-label text-[12px] font-bold">
-          {language === 'en' ? 'हिन्दी' : langName}
+          {langName}
         </span>
       </header>
 
-      {/* Prototype State Switcher */}
+      {/* State Switcher */}
       <div className="px-4 pt-3">
         <div
           className="p-1 rounded-[12px] bg-light-surface-container-low flex items-center gap-1 overflow-x-auto"
@@ -228,67 +680,105 @@ export function VoiceExperienceScreen() {
       </div>
 
       {/* Main Voice Stage */}
-      <main className="flex-1 px-4 py-4 flex flex-col justify-center gap-6">
-        {/* STATE 1: LISTENING */}
+      <main className="flex-1 px-4 py-4 flex flex-col justify-center gap-5">
+        {/* STATE 1: LISTENING / READY */}
         {voiceState === 'listening' && (
-          <section className="flex flex-col items-center text-center gap-6">
+          <section className="flex flex-col items-center text-center gap-5">
             <div className="flex flex-col gap-1">
-              <h1 className="font-headline text-[28px] leading-[34px] font-semibold text-light-on-surface">
-                {copy.listeningTitle}
+              <h1 className="font-headline text-[26px] leading-[32px] font-semibold text-light-on-surface">
+                {isRecording
+                  ? copy.listeningTitle
+                  : stage === 'requesting'
+                    ? 'Allow microphone...'
+                    : 'Tap mic to speak'}
               </h1>
-              <p className="font-body text-[16px] text-light-on-surface-variant">
-                {copy.listeningSub}
+              <p className="font-body text-[14px] text-light-on-surface-variant">
+                {canRecordAudio || speechCtor
+                  ? copy.listeningSub
+                  : 'Microphone capture is unavailable in this browser. Type your command below.'}
               </p>
             </div>
 
-            <div className="flex flex-col items-center gap-4">
+            <div className="flex flex-col items-center gap-3">
               <button
                 type="button"
-                onClick={() => startCapture()}
-                aria-label="Simulate speech capture"
-                className="w-[96px] h-[96px] rounded-full bg-accent text-on-accent flex items-center justify-center hover:opacity-95 transition-opacity cursor-pointer shadow-md"
+                onClick={() => void handleMicToggle()}
+                aria-label={isRecording ? 'Stop recording' : 'Start voice recording'}
+                className={`w-[96px] h-[96px] rounded-full flex items-center justify-center transition-all cursor-pointer shadow-md ${
+                  isRecording
+                    ? 'bg-light-error text-light-on-error animate-pulse'
+                    : 'bg-accent text-on-accent hover:opacity-95'
+                }`}
               >
                 <span className="material-symbols-outlined text-[40px]" aria-hidden="true">
-                  mic
+                  {isRecording ? 'stop' : 'mic'}
                 </span>
               </button>
 
-              <div
-                className="flex items-center justify-center gap-2 h-[36px]"
-                aria-hidden="true"
-              >
-                <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
-                <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
-                <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
-                <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
-                <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
-              </div>
+              {isRecording && (
+                <div
+                  className="flex items-center justify-center gap-2 h-[36px]"
+                  aria-hidden="true"
+                >
+                  <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
+                  <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
+                  <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
+                  <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
+                  <span className="wave-bar w-[4px] h-[32px] rounded-full bg-accent" />
+                </div>
+              )}
             </div>
 
             {/* Live Transcription */}
             <div className="w-full p-4 rounded-[16px] bg-light-surface-container-lowest border border-light-outline-variant/60 text-left flex flex-col gap-1">
-              <span className="font-label text-[11px] font-bold text-light-on-surface-variant uppercase">
-                {copy.liveTranscription}
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-label text-[11px] font-bold text-light-on-surface-variant uppercase">
+                  {copy.liveTranscription} ({detectedLanguage})
+                </span>
+                <span className="font-label text-[10px] font-bold text-light-primary">
+                  {pipelineSource}
+                </span>
+              </div>
               <p className="font-body text-[16px] text-light-on-surface">
-                &ldquo;{selectedIntent.transcript}&rdquo;
+                {liveTranscript
+                  ? `"${liveTranscript}"`
+                  : 'Speak or type a command (e.g. "आज मैंने 8 घंटे काम किया")'}
               </p>
             </div>
 
-            {/* Quick Voice Intent Presets */}
+            {/* Text Fallback Input */}
+            <form onSubmit={handleManualSubmit} className="w-full flex gap-2">
+              <input
+                type="text"
+                aria-label="Type voice command"
+                placeholder="Type a command in any supported language..."
+                value={manualInput}
+                onChange={(e) => setManualInput(e.target.value)}
+                className="flex-1 rounded-xl border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-2.5 font-body text-[14px] text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+              />
+              <button
+                type="submit"
+                disabled={!manualInput.trim()}
+                className="px-4 py-2.5 rounded-full bg-light-primary text-light-on-primary font-label text-[13px] font-bold disabled:opacity-50 cursor-pointer"
+              >
+                Run
+              </button>
+            </form>
+
+            {/* Quick Voice Command Presets */}
             <div className="w-full flex flex-col gap-1.5 text-left">
               <span className="font-label text-[11px] font-bold text-light-on-surface-variant uppercase tracking-wider">
                 {copy.tapPhraseToSpeak}
               </span>
               <div className="flex flex-wrap gap-1.5">
-                {SAMPLE_INTENTS.map((item) => (
+                {SAMPLE_COMMANDS.map((phrase) => (
                   <button
-                    key={item.chip}
+                    key={phrase}
                     type="button"
-                    onClick={() => startCapture(item.payload)}
+                    onClick={() => void processTranscript(phrase, 'Preset')}
                     className="px-3 py-1.5 rounded-full bg-light-surface-container-low border border-light-outline-variant/60 font-label text-[12px] font-bold text-light-on-surface hover:bg-light-surface-container transition-colors cursor-pointer"
                   >
-                    {item.chip}
+                    {phrase}
                   </button>
                 ))}
               </div>
@@ -309,10 +799,12 @@ export function VoiceExperienceScreen() {
             </div>
             <div className="flex flex-col gap-1">
               <h1 className="font-headline text-[22px] leading-[28px] font-semibold text-light-on-surface">
-                {copy.understandingWords}
+                {stage === 'transcribing' ? 'Transcribing speech...' : copy.understandingWords}
               </h1>
               <p className="font-body text-[14px] text-light-on-surface-variant">
-                {copy.checkingWageAndDays}
+                {stage === 'transcribing'
+                  ? 'Sending audio securely to Sarvam Saaras...'
+                  : copy.checkingWageAndDays}
               </p>
             </div>
             <button
@@ -329,44 +821,80 @@ export function VoiceExperienceScreen() {
         {voiceState === 'understanding' && (
           <section className="flex flex-col gap-4">
             <div className="p-4 rounded-[16px] bg-light-surface-container-low border border-light-outline-variant/60 flex flex-col gap-1">
-              <span className="font-label text-[12px] font-bold text-light-on-surface-variant uppercase">
-                {copy.youSaid}
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-label text-[12px] font-bold text-light-on-surface-variant uppercase">
+                  {copy.youSaid} ({detectedLanguage})
+                </span>
+                <span className="font-label text-[11px] font-bold text-light-primary">
+                  {pipelineSource}
+                </span>
+              </div>
               <p className="font-body text-[16px] text-light-on-surface">
                 &ldquo;{selectedIntent.transcript}&rdquo;
               </p>
             </div>
 
             <div className="p-6 rounded-[16px] bg-light-surface-container-lowest border border-light-primary/30 flex flex-col gap-3">
-              <div className="flex items-center gap-2 text-light-primary">
-                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                  verified
-                </span>
-                <span className="font-label text-[12px] font-bold uppercase">
-                  {copy.apnaHaqUnderstood}
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-light-primary">
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                    verified
+                  </span>
+                  <span className="font-label text-[12px] font-bold uppercase">
+                    {copy.apnaHaqUnderstood}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void speakResponse(
+                      selectedIntent.spokenResponse || selectedIntent.summaryHeadline
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low text-light-primary font-label text-[11px] font-bold hover:bg-light-surface-container cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    volume_up
+                  </span>
+                  <span>{stage === 'speaking' ? 'Speaking...' : 'Repeat'}</span>
+                </button>
               </div>
+
               <h1 className="font-headline text-[22px] leading-[28px] font-semibold text-light-on-surface text-balance">
                 {selectedIntent.summaryHeadline}
               </h1>
               <p className="font-body text-[14px] text-light-on-surface-variant">
                 {selectedIntent.summaryDetail}
               </p>
+              {selectedIntent.spokenResponse && (
+                <p className="font-body text-[12px] text-light-on-surface-variant italic">
+                  {ttsNotice}: &ldquo;{selectedIntent.spokenResponse}&rdquo;
+                </p>
+              )}
 
               <div className="flex flex-col gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isExecuting}
                   onClick={handleConfirmIntent}
-                  className="w-full inline-flex items-center justify-center min-h-[48px] px-6 py-3 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors font-label text-[14px] font-bold cursor-pointer"
+                  className="w-full inline-flex items-center justify-center min-h-[48px] px-6 py-3 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors font-label text-[14px] font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {copy.yesCorrect}
+                  {isExecuting
+                    ? 'Saving...'
+                    : isMutation
+                      ? copy.yesCorrect
+                      : 'Open Screen'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setVoiceState('clarification')}
+                  onClick={() =>
+                    setVoiceState(
+                      selectedIntent.type === 'agreement' ? 'clarification' : 'listening'
+                    )
+                  }
                   className="w-full inline-flex items-center justify-center min-h-[48px] px-4 py-3 rounded-full bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:bg-light-surface-container-low transition-colors font-label text-[14px] font-bold cursor-pointer"
                 >
-                  {copy.changeDetails}
+                  {isMutation ? copy.changeDetails : 'Ask Another Question'}
                 </button>
               </div>
             </div>
@@ -426,7 +954,7 @@ export function VoiceExperienceScreen() {
           </section>
         )}
 
-        {/* STATE 5: TECHNICAL FAILURE STATES */}
+        {/* STATE 5: FAILURE STATES */}
         {voiceState === 'failure' && (
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap gap-1.5" aria-label="Failure scenarios">
@@ -459,16 +987,28 @@ export function VoiceExperienceScreen() {
                 </span>
               </div>
               <p className="font-body text-[14px] text-light-on-surface">{errInfo.body}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  navigate('agreement');
-                  setAgreementModalOpen(true);
-                }}
-                className="w-full inline-flex items-center justify-center min-h-[48px] px-4 rounded-full bg-light-primary text-light-on-primary font-label text-[14px] font-bold hover:bg-light-primary-container transition-colors cursor-pointer"
-              >
-                {copy.enterDetailsManually}
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStage('idle');
+                    setVoiceState('listening');
+                  }}
+                  className="flex-1 inline-flex items-center justify-center min-h-[48px] px-4 rounded-full bg-light-surface-container-lowest border border-light-outline-variant text-light-primary font-label text-[14px] font-bold cursor-pointer"
+                >
+                  Try Again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigate('agreement');
+                    setAgreementModalOpen(true);
+                  }}
+                  className="flex-1 inline-flex items-center justify-center min-h-[48px] px-4 rounded-full bg-light-primary text-light-on-primary font-label text-[14px] font-bold hover:bg-light-primary-container transition-colors cursor-pointer"
+                >
+                  {copy.enterDetailsManually}
+                </button>
+              </div>
             </div>
           </section>
         )}
@@ -478,7 +1018,10 @@ export function VoiceExperienceScreen() {
       <footer className="px-4 py-4 border-t border-light-outline-variant/40 flex items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => navigate(returnScreen)}
+          onClick={() => {
+            stopActiveCapture();
+            navigate(returnScreen);
+          }}
           className="px-4 min-h-[40px] rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-[14px] font-bold transition-colors cursor-pointer"
         >
           {copy.cancelLabel}
