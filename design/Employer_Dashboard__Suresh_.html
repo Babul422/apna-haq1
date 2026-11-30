@@ -1,0 +1,302 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Employer Dashboard — Apna Haq</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="34c4f33b9b9ce1d9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'accent': '#B45309',
+        'on-accent': '#FFFFFF',
+        'accent-container': '#FEF3C7',
+        'on-accent-container': '#78350F',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#002046',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1B365D',
+        'light-on-primary-container': '#D6E3FF',
+        'light-secondary': '#565F70',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#D7E0F5',
+        'light-on-secondary-container': '#131C2B',
+        'light-tertiary': '#472A00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFDDB9',
+        'light-on-tertiary-container': '#2B1700',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FAF9FD',
+        'light-on-background': '#1A1B1E',
+        'light-surface': '#FAF9FD',
+        'light-surface-dim': '#DAD9DD',
+        'light-surface-bright': '#FAF9FD',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F4F3F7',
+        'light-surface-container': '#EFEDF1',
+        'light-surface-container-high': '#E9E7EB',
+        'light-surface-container-highest': '#E3E2E6',
+        'light-on-surface': '#1A1B1E',
+        'light-surface-variant': '#E0E2EC',
+        'light-on-surface-variant': '#44474E',
+        'light-outline': '#74777F',
+        'light-outline-variant': '#C4C6CF',
+        'light-inverse-surface': '#2F3033',
+        'light-inverse-on-surface': '#F1F0F4',
+        'light-inverse-primary': '#AEC7F7',
+        'dark-primary': '#AEC7F7',
+        'dark-on-primary': '#143057',
+        'dark-primary-container': '#1B365D',
+        'dark-on-primary-container': '#D6E3FF',
+        'dark-secondary': '#BEC7DB',
+        'dark-on-secondary': '#283141',
+        'dark-secondary-container': '#3E4758',
+        'dark-on-secondary-container': '#DAE3F8',
+        'dark-tertiary': '#F1BD81',
+        'dark-on-tertiary': '#472A00',
+        'dark-tertiary-container': '#623F0F',
+        'dark-on-tertiary-container': '#FFDDB9',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#121316',
+        'dark-on-background': '#E3E2E6',
+        'dark-surface': '#121316',
+        'dark-surface-dim': '#121316',
+        'dark-surface-bright': '#38393C',
+        'dark-surface-container-lowest': '#0D0E11',
+        'dark-surface-container-low': '#1A1B1E',
+        'dark-surface-container': '#1E2022',
+        'dark-surface-container-high': '#292A2D',
+        'dark-surface-container-highest': '#343538',
+        'dark-on-surface': '#E3E2E6',
+        'dark-surface-variant': '#44474E',
+        'dark-on-surface-variant': '#C4C6CF',
+        'dark-outline': '#8E9099',
+        'dark-outline-variant': '#44474E',
+        'dark-inverse-surface': '#E3E2E6',
+        'dark-inverse-on-surface': '#2F3033',
+        'dark-inverse-primary': '#465F88',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Poppins"', 'sans-serif'],
+        'headline': ['"Poppins"', 'sans-serif'],
+        'title': ['"Lato"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '700' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&amp;family=Noto+Sans+Bengali:wght@400;600;700&amp;family=Noto+Sans+Devanagari:wght@400;600;700&amp;family=Noto+Sans+Kannada:wght@400;600;700&amp;family=Poppins:wght@600;700&amp;family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    body { font-family: 'Lato', 'Noto Sans Devanagari', 'Noto Sans Kannada', 'Noto Sans Bengali', sans-serif; }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+  <div class="min-h-screen max-w-[390px] mx-auto bg-light-surface flex flex-col">
+
+    <!-- Employer Header -->
+    <header class="sticky top-0 z-30 bg-light-surface border-b border-light-outline-variant/40 px-page-margin py-gutter-md flex items-center justify-between gap-gutter-sm">
+      <div class="flex items-center gap-gutter-md">
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrDBv8Gc9p-neoGn1pPlNvLptD5Fwef76bXEop1Lgv39ooxULYHroPT47wI876Pa8aciJNU_Sa5TNO26dyLpXvq4_KEw-jIskckK6l0mRpqpHtvGz7adwIRIlg6bISf4v2hzFf60YjXdogW8UVwI4Ti2U5TOCd4MvYjafDQJNw-wW7Ma4zzMuUrFPSfAGQHiPwUW_44ZGwWZ8yyUR53QuccowIAmATOL1AU7KAaDdjokgjwm2TNp" alt="Suresh Kumar" class="w-[40px] h-[40px] rounded-full object-cover border border-light-outline-variant/60 shrink-0" data-stitch-original-src="574836c64ba3727e===../../images/avatar_suresh.jpg">
+        <div class="flex flex-col">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Suresh Contractors • DEMO DATA</span>
+          <span data-design-text-token="title-md" class="font-headline text-title-md text-light-on-surface leading-tight">Good morning, Suresh</span>
+        </div>
+      </div>
+
+      <a href="../welcome/Welcome.html" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-low border border-light-outline-variant/50 text-light-on-surface">
+        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">swap_horiz</span>
+        <span data-design-text-token="label-sm" class="font-label text-label-sm">Switch</span>
+      </a>
+    </header>
+
+    <main class="flex-1 px-page-margin py-gutter-lg flex flex-col gap-gutter-xl">
+
+      <!-- Overview Grid -->
+      <section aria-label="Contractor overview" class="grid grid-cols-2 gap-gutter-sm">
+        <div class="p-gutter-lg rounded-lg bg-light-primary text-light-on-primary flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-primary-container uppercase">Pending Review</span>
+          <span id="emp-pending" data-design-text-token="display-lg-mobile" class="font-display text-display-lg-mobile tabular-nums">1</span>
+        </div>
+        <div class="p-gutter-lg rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/60 flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">Active Workers</span>
+          <span data-design-text-token="display-lg-mobile" class="font-display text-display-lg-mobile text-light-on-surface tabular-nums">3</span>
+        </div>
+        <div class="p-gutter-md rounded-md bg-light-surface-container-lowest border border-light-outline-variant/60 flex items-center justify-between">
+          <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant">Agreements</span>
+          <span data-design-text-token="title-md" class="font-headline text-title-md text-light-on-surface tabular-nums">3</span>
+        </div>
+        <div class="p-gutter-md rounded-md bg-light-surface-container-lowest border border-light-outline-variant/60 flex items-center justify-between">
+          <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant">Paid Out</span>
+          <span data-design-text-token="title-md" class="font-headline text-title-md text-light-on-surface tabular-nums">₹7,500</span>
+        </div>
+      </section>
+
+      <!-- Quick Actions -->
+      <section class="grid grid-cols-2 gap-gutter-sm">
+        <a href="../agreement-detail/MutualAgreement.html" class="inline-flex items-center justify-center gap-gutter-xs min-h-[44px] px-gutter-md rounded-full bg-light-primary text-light-on-primary">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+          <span data-design-text-token="label-lg" class="font-label text-label-lg">Create Agreement</span>
+        </a>
+        <a href="../payments/PaymentsAndOutstanding.html" class="inline-flex items-center justify-center gap-gutter-xs min-h-[44px] px-gutter-md rounded-full border border-light-outline-variant bg-light-surface-container-lowest text-light-primary">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">payments</span>
+          <span data-design-text-token="label-lg" class="font-label text-label-lg">Record Payment</span>
+        </a>
+      </section>
+
+      <!-- Worker Roster -->
+      <section aria-labelledby="workers-heading" class="flex flex-col gap-gutter-sm">
+        <h2 id="workers-heading" data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">Active Workers</h2>
+
+        <div class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/60 divide-y divide-light-outline-variant/40">
+          <!-- Ramesh Kumar (Confirmation Pending) -->
+          <div class="p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-md">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrDhk0Xw1MoWK1G-IR3q3Y6m0W3zG-J9Ylt0-65hW3IF_llr2NdT9-sdTaWaSiXTy-bVOjodfV_PY7fHMqjt99tbrJRjgkB3M9yXFX0SsobM5eEQW4vHSFmh_W0SgmccX6gd3nhM9pV2mhAEcb9oP2EB_hXPugOw1NiyWF1RpINtOj2ge73E1Jm4Xflwm8dw51_P8YXe49GcN2O3xnzp8piUkW9x_4j8RQ2HFuGvylu1SrXV_mTo5w" alt="Ramesh Kumar" class="w-[40px] h-[40px] rounded-full object-cover" data-stitch-original-src="1640deaec1e4ad92===../../images/avatar_ramesh.jpg">
+                <div class="flex flex-col">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Ramesh Kumar</span>
+                  <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant tabular-nums">₹850/day • 5 days recorded</span>
+                </div>
+              </div>
+              <span id="ramesh-status" data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="px-gutter-sm py-gutter-xs rounded-full bg-warning-container text-on-warning-container">
+                <span data-design-text-token="label-sm" class="font-label text-label-sm">Pending</span>
+              </span>
+            </div>
+            <div class="flex items-center gap-gutter-sm">
+              <button id="confirm-day-btn" type="button" onclick="confirmRamesh()" class="flex-1 min-h-[40px] px-gutter-md rounded-full bg-light-primary text-light-on-primary">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Confirm Day 5</span>
+              </button>
+              <a href="../agreement-detail/MutualAgreement.html" class="px-gutter-md min-h-[40px] inline-flex items-center justify-center rounded-full border border-light-outline-variant text-light-on-surface">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Review</span>
+              </a>
+            </div>
+          </div>
+
+          <!-- Other Sample Workers -->
+          <div class="p-gutter-lg flex items-center justify-between gap-gutter-sm">
+            <div class="flex flex-col">
+              <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Mahesh Yadav</span>
+              <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant tabular-nums">₹750/day • 6 days confirmed</span>
+            </div>
+            <span class="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">Up to date</span>
+            </span>
+          </div>
+
+          <div class="p-gutter-lg flex items-center justify-between gap-gutter-sm">
+            <div class="flex flex-col">
+              <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Anita Devi</span>
+              <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant tabular-nums">₹700/day • 4 days confirmed</span>
+            </div>
+            <span class="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">Up to date</span>
+            </span>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Employer Bottom Navigation -->
+    <nav aria-label="Employer navigation" class="sticky bottom-0 z-30 bg-light-surface-container-lowest border-t border-light-outline-variant/60 px-gutter-sm py-gutter-sm grid grid-cols-4 gap-gutter-xs">
+      <a href="../employer-dashboard/EmployerDashboard.html" aria-current="page" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded-md text-light-primary">
+        <span class="material-symbols-outlined text-[22px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">dashboard</span>
+        <span data-design-text-token="label-sm" class="font-label text-label-sm">Overview</span>
+      </a>
+      <a href="../agreement-detail/MutualAgreement.html" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded-md text-light-on-surface-variant">
+        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">handshake</span>
+        <span data-design-text-token="label-sm" class="font-label text-label-sm">Agreements</span>
+      </a>
+      <a href="../work-records/DailyWorkRecords.html" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded-md text-light-on-surface-variant">
+        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">fact_check</span>
+        <span data-design-text-token="label-sm" class="font-label text-label-sm">Reviews</span>
+      </a>
+      <a href="../payments/PaymentsAndOutstanding.html" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded-md text-light-on-surface-variant">
+        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">payments</span>
+        <span data-design-text-token="label-sm" class="font-label text-label-sm">Payments</span>
+      </a>
+    </nav>
+
+  </div>
+
+  <script>
+    function confirmRamesh() {
+      const btn = document.getElementById('confirm-day-btn');
+      btn.textContent = 'Day 5 Confirmed';
+      btn.classList.remove('bg-light-primary');
+      btn.classList.add('bg-success');
+      const badge = document.getElementById('ramesh-status');
+      badge.className = 'px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container';
+      badge.innerHTML = '<span data-design-text-token="label-sm" class="font-label text-label-sm">Confirmed</span>';
+      document.getElementById('emp-pending').textContent = '0';
+    }
+  </script>
+
+
+</body></html>
