@@ -3,23 +3,21 @@ import { LanguageCode, UserRole, VoiceIntentPayload } from '../types';
 export interface VoiceMetricsContext {
   role: UserRole;
   language: LanguageCode;
-  dailyWage: number;
+  hasVerifiedAgreement: boolean;
+  dailyWage: number | null;
   stillOwed: number;
   confirmedEarnedToDate: number;
   pendingDaysCount: number;
   recordedDaysCount: number;
-  employerName: string;
-  agreedDays: number;
+  employerName: string | null;
+  agreedDays: number | null;
 }
 
 const DIGIT_MAPS: Record<string, string> = {
-  // Devanagari (Hindi / Nepali)
   '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
   '५': '5', '६': '6', '७': '7', '८': '8', '९': '9',
-  // Bengali
   '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
   '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9',
-  // Kannada
   '೦': '0', '೧': '1', '೨': '2', '೩': '3', '೪': '4',
   '೫': '5', '೬': '6', '೭': '7', '೮': '8', '೯': '9',
 };
@@ -35,6 +33,13 @@ function extractNumbers(normalized: string): number[] {
   return matches.map((m) => Number(m)).filter((n) => Number.isFinite(n) && n > 0);
 }
 
+function extractExplicitHours(normalized: string): number | undefined {
+  const m = normalized.match(/(\d{1,2})\s*(hours?|hrs?|घंटे|घंटा|ಗಂಟೆ|ঘণ্টা|घण्टा)/i);
+  if (!m) return undefined;
+  const val = Number(m[1]);
+  return val >= 1 && val <= 16 ? val : undefined;
+}
+
 function hasAny(text: string, keywords: string[]): boolean {
   return keywords.some((kw) => text.includes(kw));
 }
@@ -43,6 +48,11 @@ function formatInr(amount: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
 }
 
+/**
+ * Deterministic rule-based parser for clear, unambiguous commands only.
+ * Unclear, noisy, or ambiguous utterances (e.g. "आज मैंने आईएफएस 100 का काम किया")
+ * intentionally return null so they go to Gemini NLU or clarification.
+ */
 export function parseVoiceCommand(
   rawTranscript: string,
   ctx: VoiceMetricsContext
@@ -53,20 +63,12 @@ export function parseVoiceCommand(
   const normalized = normalizeDigits(trimmed).toLowerCase();
   const numbers = extractNumbers(normalized);
 
-  // 1. Advance (check before payment so "advance" doesn't fall into payment)
+  // 1. Advance (explicit amount required or default only for clean short phrase)
   if (
-    hasAny(normalized, [
-      'advance',
-      'अग्रिम',
-      'एडवांस',
-      'पेशगी',
-      'ಮುಂಗಡ',
-      'অগ্রিম',
-      'अग्रिम',
-      'पेश्की',
-    ])
+    hasAny(normalized, ['advance', 'अग्रिम', 'एडवांस', 'पेशगी', 'ಮುಂಗಡ', 'অগ্রিম', 'पेश्की'])
   ) {
-    const amount = numbers.find((n) => n >= 50) ?? 500;
+    const amount = numbers.find((n) => n >= 50 && n <= 100_000);
+    if (!amount) return null;
     return {
       type: 'advance',
       transcript: trimmed,
@@ -74,11 +76,11 @@ export function parseVoiceCommand(
       requiresConfirmation: true,
       summaryHeadline: `Record advance of ${formatInr(amount)}.`,
       summaryDetail: 'Confirm to add this advance to the ledger. It will be deducted from owed wages.',
-      spokenResponse: `I understood an advance of ${amount} rupees. Please tap Yes to confirm.`,
+      spokenResponse: `I understood an advance of ${amount} rupees. Please confirm to save.`,
     };
   }
 
-  // 2. Payment recording
+  // 2. Payment recording (explicit amount required)
   if (
     hasAny(normalized, [
       'record a payment',
@@ -94,7 +96,8 @@ export function parseVoiceCommand(
     ]) &&
     !hasAny(normalized, ['pending payment', 'show pending payment', 'बकाया भुगतान'])
   ) {
-    const amount = numbers.find((n) => n >= 50) ?? 1000;
+    const amount = numbers.find((n) => n >= 50 && n <= 1_000_000);
+    if (!amount) return null;
     return {
       type: 'payment',
       transcript: trimmed,
@@ -102,7 +105,7 @@ export function parseVoiceCommand(
       requiresConfirmation: true,
       summaryHeadline: `Record payment of ${formatInr(amount)}.`,
       summaryDetail: 'Confirm to record this append-only payment in the ledger.',
-      spokenResponse: `I understood a payment of ${amount} rupees. Please confirm to save it.`,
+      spokenResponse: `I understood a payment of ${amount} rupees. Please confirm to save.`,
     };
   }
 
@@ -128,35 +131,44 @@ export function parseVoiceCommand(
       summaryDetail:
         ctx.role === 'employer'
           ? 'Only verified employers can confirm attendance. Confirm to update verified wages.'
-          : 'This action requires an employer account. Confirm to check authorization.',
-      spokenResponse: `Confirm ${ctx.pendingDaysCount} pending work records. Please tap Yes to proceed.`,
+          : 'This action requires a verified employer account.',
+      spokenResponse: `Confirm ${ctx.pendingDaysCount} pending work records. Please confirm to proceed.`,
     };
   }
 
-  // 4. Worker worked today
-  if (
-    hasAny(normalized, [
-      'worked today',
-      'work today',
-      'log today',
-      'मैंने काम किया',
-      'काम किया',
-      'नानु केलसा',
-      'ಕೆಲಸ ಮಾಡಿದೆ',
-      'কাজ করেছি',
-      'काम गरें',
-    ])
-  ) {
-    const wage = ctx.dailyWage || 850;
+  // 4. Worker worked today (STRICT: reject arbitrary unrelated numbers like "100")
+  const explicitHours = extractExplicitHours(normalized);
+  const hasUnrelatedNumber = numbers.some((n) => n !== explicitHours);
+  const clearWorkedToday =
+    !hasUnrelatedNumber &&
+    (/^(i\s+)?worked\s+today(\s+for\s+\d{1,2}\s*(hours?|hrs?))?[.!?]?$/i.test(normalized) ||
+      /^log\s+(today'?s?\s+)?work[.!?]?$/i.test(normalized) ||
+      /^आज\s+मैंने\s+(\d{1,2}\s*(घंटे|घंटा)\s+)?काम\s+किया[।.!?]?$/.test(normalized) ||
+      hasAny(normalized, ['नानु केलसा', 'ಕೆಲಸ ಮಾಡಿದೆ', 'কাজ করেছি', 'काम गरें']));
+
+  if (clearWorkedToday) {
+    const wageText =
+      ctx.hasVerifiedAgreement && ctx.dailyWage
+        ? `at ${formatInr(ctx.dailyWage)} (from your verified agreement)`
+        : 'using your active agreement rate';
+    const hoursText = explicitHours ? ` (${explicitHours} hours)` : '';
+    const recipientText =
+      ctx.hasVerifiedAgreement && ctx.employerName
+        ? `This will be sent to ${ctx.employerName} for confirmation.`
+        : 'Requires an active mutual agreement before saving to cloud.';
+
     return {
       type: 'work_today',
       transcript: trimmed,
-      amount: wage,
+      ...(ctx.hasVerifiedAgreement && ctx.dailyWage ? { amount: ctx.dailyWage } : {}),
       days: 1,
+      ...(explicitHours ? { hours: explicitHours } : {}),
       requiresConfirmation: true,
-      summaryHeadline: `Log today as a completed workday at ${formatInr(wage)}.`,
-      summaryDetail: `This will be sent to ${ctx.employerName} for confirmation.`,
-      spokenResponse: `Log today's work at ${wage} rupees. Please confirm if that is right.`,
+      summaryHeadline: `Log today's work${hoursText} ${wageText}.`,
+      summaryDetail: recipientText,
+      spokenResponse: ctx.hasVerifiedAgreement && ctx.dailyWage
+        ? `Log today's work at ${ctx.dailyWage} rupees. Please confirm.`
+        : `Log today's work. Please confirm.`,
     };
   }
 
@@ -256,13 +268,22 @@ export function parseVoiceCommand(
       type: 'show_agreement',
       transcript: trimmed,
       requiresConfirmation: false,
-      summaryHeadline: `Agreement: ${formatInr(ctx.dailyWage)}/day for ${ctx.agreedDays} days.`,
-      summaryDetail: `Employer: ${ctx.employerName}. Tap below to open Mutual Agreement.`,
-      spokenResponse: `Your agreement is ${ctx.dailyWage} rupees per day for ${ctx.agreedDays} days.`,
+      summaryHeadline:
+        ctx.hasVerifiedAgreement && ctx.dailyWage && ctx.agreedDays
+          ? `Agreement: ${formatInr(ctx.dailyWage)}/day for ${ctx.agreedDays} days.`
+          : 'No active agreement found yet.',
+      summaryDetail:
+        ctx.hasVerifiedAgreement && ctx.employerName
+          ? `Employer: ${ctx.employerName}. Tap below to open Mutual Agreement.`
+          : 'Open Agreements to create or confirm a work agreement.',
+      spokenResponse:
+        ctx.hasVerifiedAgreement && ctx.dailyWage && ctx.agreedDays
+          ? `Your agreement is ${ctx.dailyWage} rupees per day for ${ctx.agreedDays} days.`
+          : 'No active agreement is set yet.',
     };
   }
 
-  // 10. Create / update work agreement (numbers or explicit keyword)
+  // 10. Create / update work agreement (only explicit agreement phrases, never random numbers)
   if (
     hasAny(normalized, [
       'create a work agreement',
@@ -274,11 +295,11 @@ export function parseVoiceCommand(
       'ಒಪ್ಪಂದ',
       'চুক্তি',
       'सम्झौता',
-    ]) ||
-    numbers.length >= 2
+    ])
   ) {
-    const days = numbers.find((n) => n >= 1 && n <= 90) ?? ctx.agreedDays ?? 10;
-    const wage = numbers.find((n) => n >= 100) ?? ctx.dailyWage ?? 850;
+    const days = numbers.find((n) => n >= 1 && n <= 90) ?? ctx.agreedDays ?? undefined;
+    const wage = numbers.find((n) => n >= 100 && n <= 100_000) ?? ctx.dailyWage ?? undefined;
+    if (!days || !wage) return null;
     const total = days * wage;
     return {
       type: 'agreement',

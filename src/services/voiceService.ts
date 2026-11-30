@@ -29,20 +29,39 @@ function getFunctionEndpoint(): string | null {
   return `${url.replace(/\/$/, '')}/functions/v1/voice-assistant`;
 }
 
+let anonAuthUnavailable = false;
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const publishableKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ?? '';
-  let bearer = publishableKey;
+  let accessToken: string | null = null;
+
   if (supabase) {
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    if (session?.access_token) {
-      bearer = session.access_token;
+    accessToken = session?.access_token ?? null;
+
+    // If no session exists yet, try anonymous auth once (if enabled on the project)
+    if (!accessToken && !anonAuthUnavailable) {
+      const { data: anonData, error: anonError } = await supabase.auth
+        .signInAnonymously()
+        .catch(() => ({ data: { session: null }, error: { message: 'disabled' } }));
+      if (anonError || !anonData?.session?.access_token) {
+        anonAuthUnavailable = true;
+      } else {
+        accessToken = anonData.session.access_token;
+      }
     }
   }
-  const headers: Record<string, string> = {};
+
+  if (!accessToken) {
+    throw new Error('Sign in required for cloud Sarvam/Gemini voice proxy');
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+  };
   if (publishableKey) headers.apikey = publishableKey;
-  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   return headers;
 }
 
@@ -105,11 +124,11 @@ export async function parseIntentWithGemini(
   const endpoint = getFunctionEndpoint();
   if (!endpoint) return null;
 
-  const headers = await getAuthHeaders();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
+    const headers = await getAuthHeaders();
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       headers: {
@@ -161,11 +180,11 @@ export async function synthesizeWithSarvam(
     return { unsupported: true, reason: 'Supabase endpoint unavailable' };
   }
 
-  const headers = await getAuthHeaders();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
+    const headers = await getAuthHeaders();
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       headers: {

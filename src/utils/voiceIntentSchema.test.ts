@@ -14,6 +14,7 @@ import {
 const BASE_CTX: VoiceMetricsContext = {
   role: 'worker',
   language: 'hi',
+  hasVerifiedAgreement: true,
   dailyWage: 850,
   stillOwed: 1200,
   confirmedEarnedToDate: 3400,
@@ -53,6 +54,19 @@ test('rejects invalid or unallowlisted Gemini responses', () => {
     null
   );
   assert.equal(validateGeminiIntentResponse('not-an-object', 'en'), null);
+
+  const lowConf = validateGeminiIntentResponse(
+    {
+      intent: 'work_today',
+      language: 'hi',
+      spokenResponse: 'Unclear',
+      requiresConfirmation: true,
+      confidence: 0.4,
+    },
+    'hi'
+  );
+  assert.equal(lowConf?.intent, 'unclear');
+  assert.equal(lowConf?.requiresConfirmation, false);
 });
 
 test('enforces worker vs employer role authorization for voice actions', () => {

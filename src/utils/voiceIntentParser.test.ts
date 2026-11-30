@@ -5,6 +5,7 @@ import { normalizeDigits, parseVoiceCommand, VoiceMetricsContext } from './voice
 const WORKER_CTX: VoiceMetricsContext = {
   role: 'worker',
   language: 'en',
+  hasVerifiedAgreement: true,
   dailyWage: 850,
   stillOwed: 900,
   confirmedEarnedToDate: 3400,
@@ -87,7 +88,23 @@ test('parses agreement creation and view commands', () => {
   assert.equal(show?.requiresConfirmation, false);
 });
 
-test('returns null for unrecognized/ambiguous utterances', () => {
+test('returns null for unrecognized/ambiguous utterances including garbled numbers', () => {
   assert.equal(parseVoiceCommand('hello what is the weather', WORKER_CTX), null);
+  assert.equal(parseVoiceCommand('आज मैंने आईएफएस 100 का काम किया', WORKER_CTX), null);
   assert.equal(parseVoiceCommand('   ', WORKER_CTX), null);
+});
+
+test('parses explicit hours without inventing wage when no verified agreement exists', () => {
+  const noAgCtx: VoiceMetricsContext = {
+    ...WORKER_CTX,
+    hasVerifiedAgreement: false,
+    dailyWage: null,
+    employerName: null,
+  };
+  const res = parseVoiceCommand('आज मैंने 8 घंटे काम किया।', noAgCtx);
+  assert.equal(res?.type, 'work_today');
+  assert.equal(res?.hours, 8);
+  assert.equal(res?.amount, undefined);
+  assert.equal(res?.summaryHeadline.includes('850'), false);
+  assert.equal(res?.summaryDetail.includes('Suresh'), false);
 });

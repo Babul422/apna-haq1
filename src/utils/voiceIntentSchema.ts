@@ -12,6 +12,7 @@ export const ALLOWED_VOICE_INTENTS: readonly VoiceIntentType[] = [
   'payment',
   'advance',
   'agreement',
+  'unclear',
 ] as const;
 
 export const MUTATION_VOICE_INTENTS = new Set<VoiceIntentType>([
@@ -27,6 +28,7 @@ export interface GeminiIntentResponse {
   entities?: {
     amount?: number;
     days?: number;
+    hours?: number;
   };
   language: LanguageCode;
   spokenResponse: string;
@@ -47,6 +49,14 @@ export function validateGeminiIntentResponse(
   }
 
   const typedIntent = intent as VoiceIntentType;
+  const confidence =
+    typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
+      ? Math.max(0, Math.min(1, obj.confidence))
+      : 0;
+
+  // Reject low-confidence predictions into 'unclear' so uncertain speech never triggers mutations
+  const effectiveIntent: VoiceIntentType = confidence < 0.65 ? 'unclear' : typedIntent;
+
   const rawEntities =
     obj.entities && typeof obj.entities === 'object'
       ? (obj.entities as Record<string, unknown>)
@@ -68,15 +78,20 @@ export function validateGeminiIntentResponse(
       ? Math.round(rawEntities.days)
       : undefined;
 
-  const confidence =
-    typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
-      ? Math.max(0, Math.min(1, obj.confidence))
-      : 0.7;
+  const hours =
+    typeof rawEntities.hours === 'number' &&
+    Number.isFinite(rawEntities.hours) &&
+    rawEntities.hours >= 1 &&
+    rawEntities.hours <= 16
+      ? Math.round(rawEntities.hours)
+      : undefined;
 
   const spokenResponse =
     typeof obj.spokenResponse === 'string' && obj.spokenResponse.trim().length > 0
       ? obj.spokenResponse.trim().slice(0, 400)
-      : 'Please review the details below.';
+      : effectiveIntent === 'unclear'
+        ? 'I could not understand clearly. Please repeat or clarify.'
+        : 'Please review the details below.';
 
   const lang =
     obj.language === 'en' ||
@@ -88,14 +103,15 @@ export function validateGeminiIntentResponse(
       : fallbackLang;
 
   return {
-    intent: typedIntent,
+    intent: effectiveIntent,
     entities: {
       ...(amount !== undefined ? { amount } : {}),
       ...(days !== undefined ? { days } : {}),
+      ...(hours !== undefined ? { hours } : {}),
     },
     language: lang,
     spokenResponse,
-    requiresConfirmation: MUTATION_VOICE_INTENTS.has(typedIntent),
+    requiresConfirmation: MUTATION_VOICE_INTENTS.has(effectiveIntent),
     confidence,
   };
 }
@@ -113,19 +129,38 @@ export function buildIntentPayloadFromGemini(
 ): VoiceIntentPayload {
   const amount = gemini.entities?.amount;
   const days = gemini.entities?.days;
+  const hours = gemini.entities?.hours;
   const formatInr = (val: number) => `₹${val.toLocaleString('en-IN')}`;
 
   switch (gemini.intent) {
+    case 'unclear':
+      return {
+        type: 'unclear',
+        transcript,
+        requiresConfirmation: false,
+        summaryHeadline: 'Could not understand clearly.',
+        summaryDetail: 'Please repeat your command or enter the details manually.',
+        spokenResponse: gemini.spokenResponse,
+      };
     case 'work_today': {
-      const wage = ctx.dailyWage || 850;
+      // Never invent a wage from Gemini or hardcoded demo values
+      const hoursText = hours ? ` (${hours} hours)` : '';
+      const wageText =
+        ctx.hasVerifiedAgreement && ctx.dailyWage
+          ? `at ${formatInr(ctx.dailyWage)} (verified agreement)`
+          : 'using your active agreement rate';
       return {
         type: 'work_today',
         transcript,
-        amount: wage,
+        ...(ctx.hasVerifiedAgreement && ctx.dailyWage ? { amount: ctx.dailyWage } : {}),
         days: 1,
+        ...(hours ? { hours } : {}),
         requiresConfirmation: true,
-        summaryHeadline: `Log today as a completed workday at ${formatInr(wage)}.`,
-        summaryDetail: `This will be sent to ${ctx.employerName} for confirmation.`,
+        summaryHeadline: `Log today's work${hoursText} ${wageText}.`,
+        summaryDetail:
+          ctx.hasVerifiedAgreement && ctx.employerName
+            ? `This will be sent to ${ctx.employerName} for confirmation.`
+            : 'Requires an active mutual agreement before saving to cloud.',
         spokenResponse: gemini.spokenResponse,
       };
     }
@@ -138,36 +173,64 @@ export function buildIntentPayloadFromGemini(
         summaryDetail:
           ctx.role === 'employer'
             ? 'Confirming updates verified earned wages in the ledger.'
-            : 'Requires an employer account.',
+            : 'Requires a verified employer account.',
         spokenResponse: gemini.spokenResponse,
       };
     case 'payment': {
-      const payAmt = amount ?? 1000;
+      if (!amount) {
+        return {
+          type: 'unclear',
+          transcript,
+          requiresConfirmation: false,
+          summaryHeadline: 'Payment amount unclear.',
+          summaryDetail: 'Please specify the exact rupee amount to record a payment.',
+          spokenResponse: gemini.spokenResponse,
+        };
+      }
       return {
         type: 'payment',
         transcript,
-        amount: payAmt,
+        amount,
         requiresConfirmation: true,
-        summaryHeadline: `Record payment of ${formatInr(payAmt)}.`,
+        summaryHeadline: `Record payment of ${formatInr(amount)}.`,
         summaryDetail: 'Confirm to record this append-only payment in the ledger.',
         spokenResponse: gemini.spokenResponse,
       };
     }
     case 'advance': {
-      const advAmt = amount ?? 500;
+      if (!amount) {
+        return {
+          type: 'unclear',
+          transcript,
+          requiresConfirmation: false,
+          summaryHeadline: 'Advance amount unclear.',
+          summaryDetail: 'Please specify the exact rupee amount for the advance.',
+          spokenResponse: gemini.spokenResponse,
+        };
+      }
       return {
         type: 'advance',
         transcript,
-        amount: advAmt,
+        amount,
         requiresConfirmation: true,
-        summaryHeadline: `Record advance of ${formatInr(advAmt)}.`,
+        summaryHeadline: `Record advance of ${formatInr(amount)}.`,
         summaryDetail: 'Confirm to add this advance to the ledger.',
         spokenResponse: gemini.spokenResponse,
       };
     }
     case 'agreement': {
-      const agDays = days ?? ctx.agreedDays ?? 10;
-      const agWage = amount ?? ctx.dailyWage ?? 850;
+      const agDays = days ?? ctx.agreedDays ?? undefined;
+      const agWage = amount ?? ctx.dailyWage ?? undefined;
+      if (!agDays || !agWage) {
+        return {
+          type: 'unclear',
+          transcript,
+          requiresConfirmation: false,
+          summaryHeadline: 'Agreement wage or days unclear.',
+          summaryDetail: 'Please specify both the daily wage and number of days.',
+          spokenResponse: gemini.spokenResponse,
+        };
+      }
       return {
         type: 'agreement',
         transcript,
@@ -220,8 +283,14 @@ export function buildIntentPayloadFromGemini(
         type: 'show_agreement',
         transcript,
         requiresConfirmation: false,
-        summaryHeadline: `Agreement: ${formatInr(ctx.dailyWage)}/day for ${ctx.agreedDays} days.`,
-        summaryDetail: `Employer: ${ctx.employerName}. Tap below to open Mutual Agreement.`,
+        summaryHeadline:
+          ctx.hasVerifiedAgreement && ctx.dailyWage && ctx.agreedDays
+            ? `Agreement: ${formatInr(ctx.dailyWage)}/day for ${ctx.agreedDays} days.`
+            : 'No active agreement found yet.',
+        summaryDetail:
+          ctx.hasVerifiedAgreement && ctx.employerName
+            ? `Employer: ${ctx.employerName}. Tap below to open Mutual Agreement.`
+            : 'Open Agreements to create or confirm a work agreement.',
         spokenResponse: gemini.spokenResponse,
       };
   }

@@ -94,7 +94,8 @@ export type VoiceIntentType =
   | 'show_work_history'
   | 'show_pending_work'
   | 'show_pending_payments'
-  | 'show_agreement';
+  | 'show_agreement'
+  | 'unclear';
 
 export interface VoiceIntentPayload {
   type: VoiceIntentType;
@@ -105,4 +106,5 @@ export interface VoiceIntentPayload {
   requiresConfirmation?: boolean;
   amount?: number;
   days?: number;
+  hours?: number;
 }

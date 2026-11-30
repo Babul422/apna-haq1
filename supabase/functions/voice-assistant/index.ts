@@ -20,6 +20,7 @@ const ALLOWED_INTENTS = [
   "payment",
   "advance",
   "agreement",
+  "unclear",
 ] as const;
 
 type AllowedIntent = (typeof ALLOWED_INTENTS)[number];
@@ -75,6 +76,13 @@ function validateGeminiPayload(raw: unknown, fallbackLang: AppLanguage) {
   }
 
   const typedIntent = intent as AllowedIntent;
+  const confidence =
+    typeof obj.confidence === "number" && Number.isFinite(obj.confidence)
+      ? Math.max(0, Math.min(1, obj.confidence))
+      : 0;
+
+  const effectiveIntent: AllowedIntent = confidence < 0.65 ? "unclear" : typedIntent;
+
   const rawEntities =
     obj.entities && typeof obj.entities === "object"
       ? (obj.entities as Record<string, unknown>)
@@ -96,28 +104,34 @@ function validateGeminiPayload(raw: unknown, fallbackLang: AppLanguage) {
       ? Math.round(rawEntities.days)
       : undefined;
 
-  const confidence =
-    typeof obj.confidence === "number" && Number.isFinite(obj.confidence)
-      ? Math.max(0, Math.min(1, obj.confidence))
-      : 0.7;
+  const hours =
+    typeof rawEntities.hours === "number" &&
+    Number.isFinite(rawEntities.hours) &&
+    rawEntities.hours >= 1 &&
+    rawEntities.hours <= 16
+      ? Math.round(rawEntities.hours)
+      : undefined;
 
   const spokenResponse =
     typeof obj.spokenResponse === "string" && obj.spokenResponse.trim().length > 0
       ? obj.spokenResponse.trim().slice(0, 400)
-      : "Please review the details below.";
+      : effectiveIntent === "unclear"
+        ? "I could not understand clearly. Please repeat or clarify."
+        : "Please review the details below.";
 
   const language = normalizeLanguage(obj.language ?? fallbackLang);
 
   return {
-    intent: typedIntent,
+    intent: effectiveIntent,
     entities: {
       ...(amount !== undefined ? { amount } : {}),
       ...(days !== undefined ? { days } : {}),
+      ...(hours !== undefined ? { hours } : {}),
     },
     language,
     spokenResponse,
     // Always force confirmation for any mutation intent regardless of model output
-    requiresConfirmation: MUTATION_INTENTS.has(typedIntent),
+    requiresConfirmation: MUTATION_INTENTS.has(effectiveIntent),
     confidence,
   };
 }
@@ -210,9 +224,10 @@ Classify the user's utterance into ONLY ONE of these allowed intents:
 ${ALLOWED_INTENTS.join(", ")}.
 
 Rules:
-- Never invent wages, attendance counts, or payment balances.
+- Never invent wages, hours, attendance counts, or payment balances.
+- Never assume an arbitrary number in speech is working hours or wages unless clearly stated (e.g. "8 hours" or "1000 rupees").
+- If the transcript contains garbled words, unclear numbers (like "आईएफएस 100"), or ambiguous intent, return intent "unclear" with confidence < 0.5 and ask the user to repeat or clarify in ${language}.
 - For spokenResponse, reply concisely in the user's language (${language}) and never claim a database mutation has already occurred; ask for confirmation on mutations.
-- Extract numeric amount (in INR) and days (integer) when mentioned.
 - Current user role: ${role}. Context: ${contextSummary}.`;
 
   const controller = new AbortController();
@@ -242,6 +257,7 @@ Rules:
                   properties: {
                     amount: { type: "NUMBER" },
                     days: { type: "INTEGER" },
+                    hours: { type: "INTEGER" },
                   },
                 },
                 language: { type: "STRING", enum: ["en", "hi", "kn", "bn", "ne"] },

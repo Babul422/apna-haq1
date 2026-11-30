@@ -135,7 +135,8 @@ export function ApnaHaqProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const isAuthenticated = Boolean(authUser && supabaseRepo);
+  // Only full (non-anonymous) accounts can mutate cloud Postgres tables
+  const isAuthenticated = Boolean(authUser && !authUser.is_anonymous && supabaseRepo);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -187,7 +188,7 @@ export function ApnaHaqProvider({ children }: { children: React.ReactNode }) {
         if (!mounted) return;
         const user = session?.user ?? null;
         setAuthUser(user);
-        if (user) {
+        if (user && !user.is_anonymous) {
           await loadCloudState(user);
         }
       })
@@ -202,9 +203,9 @@ export function ApnaHaqProvider({ children }: { children: React.ReactNode }) {
       const user = session?.user ?? null;
       setAuthUser(user);
 
-      if (user) {
+      if (user && !user.is_anonymous) {
         void loadCloudState(user);
-      } else {
+      } else if (!user) {
         setProfile(null);
         setState(loadDemoStateSync());
       }

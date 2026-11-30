@@ -239,40 +239,54 @@ export function VoiceExperienceScreen() {
       const ctx: VoiceMetricsContext = {
         role,
         language,
-        dailyWage: agreement.dailyWage || 850,
+        hasVerifiedAgreement: isAuthenticated ? Boolean(agreement.uuid) : true,
+        dailyWage: agreement.dailyWage > 0 ? agreement.dailyWage : null,
         stillOwed,
         confirmedEarnedToDate,
         pendingDaysCount,
         recordedDaysCount,
-        employerName: agreement.employerName,
-        agreedDays: agreement.agreedDays || 10,
+        employerName: agreement.employerName || null,
+        agreedDays: agreement.agreedDays > 0 ? agreement.agreedDays : null,
       };
 
-      // 1. Fast deterministic rule-based parser first (saves Gemini cost)
-      let parsed = parseVoiceCommand(trimmed, ctx);
-      let nluSource = 'Rules';
+      try {
+        // 1. Fast deterministic rule-based parser first (saves Gemini cost)
+        let parsed = parseVoiceCommand(trimmed, ctx);
+        let nluSource = 'Rules';
 
-      // 2. Fall back to Gemini NLU for natural/ambiguous commands when Supabase is configured
-      if (!parsed && isSupabaseConfigured) {
-        const geminiResult = await parseIntentWithGemini(trimmed, language, role, ctx);
-        if (geminiResult) {
-          parsed = geminiResult;
-          nluSource = 'Gemini';
+        // 2. Fall back to Gemini NLU for natural/ambiguous commands when Supabase is configured
+        if (!parsed && isSupabaseConfigured) {
+          const geminiResult = await parseIntentWithGemini(trimmed, language, role, ctx);
+          if (geminiResult) {
+            parsed = geminiResult;
+            nluSource = 'Gemini 2.5 Flash';
+          }
         }
-      }
 
-      if (!parsed) {
-        setActiveFailure('date');
+        if (!parsed || parsed.type === 'unclear') {
+          if (parsed?.type === 'unclear') {
+            setSelectedIntent(parsed);
+            setPipelineSource(`${sttSource} + ${nluSource}`);
+          }
+          setActiveFailure('date');
+          setStage('error');
+          setVoiceState('failure');
+          if (parsed?.spokenResponse) {
+            void speakResponse(parsed.spokenResponse);
+          }
+          return;
+        }
+
+        setPipelineSource(`${sttSource} + ${nluSource}`);
+        setSelectedIntent(parsed);
+        setStage('confirming');
+        setVoiceState('understanding');
+        void speakResponse(parsed.spokenResponse || parsed.summaryHeadline);
+      } catch {
+        setActiveFailure('offline');
         setStage('error');
         setVoiceState('failure');
-        return;
       }
-
-      setPipelineSource(`${sttSource} + ${nluSource}`);
-      setSelectedIntent(parsed);
-      setStage('confirming');
-      setVoiceState('understanding');
-      void speakResponse(parsed.spokenResponse || parsed.summaryHeadline);
     },
     [
       role,
@@ -564,6 +578,9 @@ export function VoiceExperienceScreen() {
           return;
         case 'show_agreement':
           navigate('agreement');
+          return;
+        case 'unclear':
+          setVoiceState('listening');
           return;
       }
     } finally {
